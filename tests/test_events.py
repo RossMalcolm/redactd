@@ -62,6 +62,16 @@ class EventsTest(unittest.TestCase):
         self.assertEqual((read["tool"], read["path"], read["line"], read["lines"]), ("Read", "/work/shop/.env", 3, 4))
         self.assertEqual((bash["tool"], bash["path"], bash["cwd"], bash["line"]), ("Bash", "", "/work/shop", 2))
 
+    def test_screenshot_event_names_the_tool_and_keeps_the_line_private(self):
+        e = Events()
+        e.screenshot(["Production " + SECRET], tool="browser_screenshot", path="https://console.example/keys")
+        e.screenshot([], withheld=True)
+        shot, withheld = e.recent()
+        self.assertEqual((shot["kind"], shot["tool"], shot["path"]), ("screenshot", "browser_screenshot", "https://console.example/keys"))
+        self.assertNotIn(SECRET, json.dumps(shot))
+        self.assertEqual(e.value(shot["id"]), "Production " + SECRET)
+        self.assertEqual((withheld["kind"], withheld["length"]), ("screenshot_withheld", 0))
+
     def _request(self):
         return json.dumps({"messages": [
             {"role": "user", "content": "<system-reminder>ignore</system-reminder>Set up the project."},

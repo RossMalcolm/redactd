@@ -235,12 +235,13 @@ class Redactor:
         self.ask = None         # ask(items) -> "allow" | "redact" | None; None (nobody answered) means redact
         self.allowed = Recent(500)       # values the user chose to send as they are; not asked about or redacted again
 
-    def _images(self, slots, mode: str) -> dict:
+    def _images(self, slots, mode: str, body=None) -> dict:
         """GUARD_IMAGES=redact or redact_thorough: paint over secrets in screenshots; withhold one that cannot be checked."""
         from redactd.proxy.imageguard import ImageGuard
         if self.image_guard is None:
             self.image_guard = ImageGuard(lambda texts: self._guard(texts, [None] * len(texts)), "thorough" if mode.endswith("thorough") else "cheap")
         out = {"images": 0, "images_redacted": 0, "images_withheld": 0, "image_stats": []}
+        where = None
         for c, k in slots:
             for content, i in list(image_blocks(c[k])):
                 src = content[i]["source"]
@@ -253,7 +254,10 @@ class Redactor:
                     new = None if data is None else base64.b64encode(data).decode()
                     self.image_cache[h] = (new, new is not None and new != src["data"])
                     if self.events and (new is None or new != src["data"]):
-                        self.events.screenshot(stats.get("flagged_text") or [], withheld=new is None)
+                        if where is None:
+                            where = sources(body) if body is not None else {}
+                        self.events.screenshot(stats.get("flagged_text") or [], withheld=new is None,
+                                               **where.get(c.get("tool_use_id") or c.get("call_id"), {}))
                     out["image_stats"].append({k2: v for k2, v in stats.items() if k2 != "flagged_text"})
                 new, changed = self.image_cache[h]
                 out["images"] += 1
@@ -341,7 +345,7 @@ class Redactor:
             if out != s:
                 redacted += 1
                 c[k] = put(c[k], p, out)
-        images = self._images(slots, image_mode) if image_mode.startswith("redact") else {}
+        images = self._images(slots, image_mode, body) if image_mode.startswith("redact") else {}
         withheld += images.get("images_withheld", 0)
         stats = {"ts": time.time(), "strings": len(items), "new": len(new), "redacted": redacted,
                  "status": status, "ms": round(1000 * (time.perf_counter() - t0), 2), **images, "images_withheld": withheld}

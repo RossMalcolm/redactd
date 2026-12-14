@@ -36,8 +36,8 @@ struct Event: Identifiable, Equatable {
 
     var title: String {
         switch kind {
-        case "screenshot": return "Screenshot"
-        case "screenshot_withheld": return "Screenshot withheld"
+        case "screenshot": return "Screenshot" + (tool.isEmpty ? "" : " · " + tool)
+        case "screenshot_withheld": return "Screenshot withheld" + (tool.isEmpty ? "" : " · " + tool)
         default:
             if !command.isEmpty { return command }
             if !path.isEmpty { return (tool.isEmpty ? "" : tool + " ") + (path as NSString).lastPathComponent }

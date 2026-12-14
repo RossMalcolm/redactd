@@ -121,6 +121,16 @@ terminal.
 
 An entry tagged **SENT** is one you chose to send as it is.
 
+Screenshots show up in the same list. Here an agent took a screenshot of a settings page with two API keys on it
+(a made-up page and made-up keys). The guard read the text in the image, painted over both keys before the image was
+sent, and listed them with the tool that took the screenshot and the page it was of:
+
+<img src="docs/screenshot-before.png" width="420" alt="The screenshot the agent took: a settings page showing two API keys"> <img src="docs/screenshot-after.png" width="420" alt="The screenshot that was sent: both keys painted over in black">
+
+<img src="docs/menu-bar-screenshot.png" width="380" alt="The menu bar panel listing the two lines painted over in the screenshot, one revealed">
+
+Reveal shows the line of text that was painted over. Screenshots are never asked about; a secret in one is always painted over.
+
 Redactions are kept in the guard's memory only, the newest 200, and are gone when it stops. Nothing is written to disk.
 The app reads them over a socket that only your user account can open, and gets a value only when you press Reveal.
 The app is built on your Mac by `redactd setup` and needs macOS 13 or newer. If no notification appears, allow

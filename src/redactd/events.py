@@ -62,11 +62,13 @@ class Events:
             self.add("text", text[a:b], context(text, a, b), command, tool=tool[:60], path=path[:500], cwd=cwd[:500], status=status,
                      line=text.count("\n", 0, a) + 1, lines=text.count("\n") + 1)
 
-    def screenshot(self, lines: list[str], withheld: bool = False):
+    def screenshot(self, lines: list[str], withheld: bool = False, tool: str = "", path: str = "", cwd: str = ""):
+        """`lines` are the lines of text the screenshot reader found a secret on; each whole line was painted over."""
+        source = {"tool": tool[:60], "path": path[:500], "cwd": cwd[:500]}
         if withheld:
-            self.add("screenshot_withheld", where="A screenshot could not be checked and was replaced with a note.")
+            self.add("screenshot_withheld", where="A screenshot could not be checked and was replaced with a note.", **source)
         for line in lines:
-            self.add("screenshot", line, "A line of text in a screenshot was painted over.")
+            self.add("screenshot", line, "Painted over before the screenshot was sent.", **source)
 
     # ---- shared
 
