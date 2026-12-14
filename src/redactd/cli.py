@@ -86,9 +86,13 @@ def setup(args) -> int:
     else:
         fetch("tagger-v4-cpu.tar.gz")
         say("✓", "model downloaded and checked")
-    if args.full and not (paths.MODEL / "model.safetensors").exists():
+    if (paths.MODEL / "model.safetensors").exists():
+        say("✓", "full weights already there")
+    elif args.small:
+        say("·", "full weights skipped: long output will be checked on the CPU, which is several times slower")
+    elif not args.model_from:
         fetch("tagger-v4-weights.tar.gz")
-        say("✓", "full weights downloaded and checked")
+        say("✓", "full weights downloaded and checked (long output runs on the Apple GPU)")
     make_certificate()
     say("✓", "local certificate ready (it is not added to your keychain)")
     try:
@@ -171,9 +175,10 @@ def stop(args) -> int:
     if not n:
         print("redactd is not running")
         return 0
+    p = port()
     os.kill(n, signal.SIGTERM)
-    for _ in range(50):
-        if not pid():
+    for _ in range(100):  # wait for the port too, so `start` right after `stop` works
+        if not pid() and not listening(p):
             break
         time.sleep(0.1)
     print("redactd stopped. Agents started with `redactd run` can no longer reach their provider until it runs again.")
@@ -196,7 +201,7 @@ def status(args) -> int:
         print("redactd is not running. Start an agent with `redactd run claude`, or the guard alone with `redactd start`.")
         return 1
     print(f"redactd {s.get('version')} is running on 127.0.0.1:{s.get('port')} (process {n}, started {ago(s.get('started'))})")
-    rows = [("screenshot setting", s.get("screenshots")),
+    rows = [("screenshot setting", s.get("screenshots")), ("long output checked on", s.get("long_output", "CPU")),
             ("requests with tool output", f"{s.get('requests', 0)} (last {ago(s.get('last'))})"),
             ("tool outputs checked", s.get("strings", 0)), ("tool outputs redacted", s.get("redacted", 0)),
             ("screenshots checked", s.get("images", 0)), ("screenshots painted", s.get("images_redacted", 0)),
@@ -263,6 +268,20 @@ def scrub(args) -> int:
     return 0
 
 
+def gpu_check() -> tuple[str, bool, str]:
+    """Long output is several times faster on the Apple GPU; without it the guard still works, on the CPU."""
+    import importlib.util
+    name = "long output on the Apple GPU"
+    if not (paths.MODEL / "model.safetensors").exists():
+        return name, False, "full weights missing, so long output is checked on the CPU (slower); run `redactd setup`"
+    if importlib.util.find_spec("torch") is None:
+        return name, False, "PyTorch is not installed, so long output is checked on the CPU (slower)"
+    s = stats() if pid() else {}
+    if s.get("long_output", "Apple GPU") != "Apple GPU":
+        return name, False, "the running guard is using the CPU for long output (started with --cpu, or no Apple GPU)"
+    return name, True, ""
+
+
 def doctor(args) -> int:
     checks = [
         ("macOS", sys.platform == "darwin", "redactd is built for macOS"),
@@ -270,6 +289,7 @@ def doctor(args) -> int:
         ("local certificate", paths.CA.exists() and paths.BUNDLE.exists(), "run `redactd setup`"),
         ("screenshot reader", paths.HELPER.exists(), "run `xcode-select --install`, then `redactd setup`; until then screenshots are withheld"),
     ]
+    checks.append(gpu_check())
     n = pid()
     checks.append(("background process", bool(n) and listening(port()), "not running; `redactd run` starts it"))
     if n:
@@ -278,7 +298,7 @@ def doctor(args) -> int:
     bad = 0
     for name, ok, fix in checks:
         say("✓" if ok else "✗", name if ok else f"{name}: {fix}")
-        bad += not ok and name != "background process"
+        bad += not ok and name not in ("background process", "long output on the Apple GPU")
     found = [a for a in ("claude", "codex", "opencode") if shutil.which(a)]
     say("·", "agents found: " + (", ".join(found) or "none of claude, codex, opencode"))
     say("·", f"files: {paths.HOME}")
@@ -290,7 +310,8 @@ def main(argv=None) -> int:
     ap.add_argument("--version", action="version", version=f"redactd {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("setup", help="download the model, make a local certificate, build the screenshot reader")
-    p.add_argument("--full", action="store_true", help="also download the full weights (560 MB) for long output on the Apple GPU; needs `redactd[gpu]`")
+    p.add_argument("--small", action="store_true", help="skip the full weights (560 MB); long output is then checked on the CPU, several times slower")
+    p.add_argument("--full", action="store_true", help=argparse.SUPPRESS)  # the default since 0.2
     p.add_argument("--model-from", metavar="DIR", help="copy the model from a folder instead of downloading it")
     p.set_defaults(fn=setup)
     for name, fn, text in (("start", start, "start the guard in the background"), ("run", run, "start an agent behind the guard")):

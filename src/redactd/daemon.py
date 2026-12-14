@@ -24,8 +24,9 @@ COUNTED = ("strings", "redacted", "images", "images_redacted", "images_withheld"
 
 
 class Stats:
-    def __init__(self, port: int, images: str):
-        self.data = {"version": __version__, "pid": os.getpid(), "port": port, "screenshots": images, "started": time.time(),
+    def __init__(self, port: int, images: str, long_output: str = "CPU"):
+        self.data = {"version": __version__, "pid": os.getpid(), "port": port, "screenshots": images, "long_output": long_output,
+                     "started": time.time(),
                      "last": None, "requests": 0, "errors": 0, **{k: 0 for k in COUNTED}}
         self.write()
 
@@ -100,7 +101,7 @@ async def serve(port: int, images: str, gpu: bool | None):
         listen_host="127.0.0.1", listen_port=port, confdir=str(paths.CONF),
         # only these hosts are decrypted; everything else is passed through as it is
         allow_hosts=[rf"(^|\.){re.escape(h)}(:\d+)?$" for h in paths.HOSTS])
-    master.addons.add(Guard(redactor, Stats(port, images)))
+    master.addons.add(Guard(redactor, Stats(port, images, getattr(guard, "long_output", "CPU"))))
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, master.shutdown)

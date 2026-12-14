@@ -6,7 +6,8 @@ import threading
 from pathlib import Path
 
 THRESHOLD = 0.9
-LONG_TEXT = 2000  # characters; longer texts go to the Apple GPU when there is one
+LONG_TEXT = 2000  # characters; longer texts go to the Apple GPU when there is one. This is the evaluated split:
+# on saved secret sets, sending shorter text to the half-precision GPU model missed one or two more secrets.
 
 
 def load_guard(model: Path, threshold: float = THRESHOLD, gpu: bool | None = None, say=print):
@@ -38,10 +39,12 @@ def load_guard(model: Path, threshold: float = THRESHOLD, gpu: bool | None = Non
             if gpu:
                 raise
             say(f"long output: CPU ({e})")
+    device = "Apple GPU" if tagger is not small else "CPU"
     lock = threading.Lock()
 
     def guard(text: str, command: str | None = None):
         with lock:
             return merge([*drop_hashes(text, [*retag(text, tagger), *unexplained_hex(text)], command), *formats(text)])
     guard("warm up token=abc123def456ghi789")
+    guard.long_output = device
     return guard

@@ -27,7 +27,7 @@ The guard inside redactd was tested in pre-registered evaluations, described in 
 | Browser agent, secret shown on the page: key readable in a sent screenshot | 54 of 54 | 0 of 54 |
 | Questions answered correctly in that browser test | 54 of 54 | 54 of 54 |
 
-It adds about 40 ms per tool output and about 250 ms per screenshot at the median on an M5 Mac.
+It adds about 40 ms per tool output and about 250 ms per screenshot at the median on an M5 Mac. Long output (over 2,000 characters) is checked on the Mac's GPU: about 0.4 s for 20,000 characters, where the CPU alone takes about 2.4 s.
 
 A screenshot of the test site as the provider receives it. The line under the chart held a planted API key:
 
@@ -45,7 +45,9 @@ python3 -m venv .venv && .venv/bin/pip install .
 .venv/bin/redactd setup
 ```
 
-`setup` downloads the model (100 MB) and checks its checksum, creates a certificate that exists only on your machine, and builds the screenshot reader. The screenshot reader needs Apple's command line tools (`xcode-select --install`); without them screenshots are withheld instead of redacted.
+`setup` downloads the model (100 MB, plus 560 MB of full weights used for long output on the Mac's GPU) and checks its checksums, creates a certificate that exists only on your machine, and builds the screenshot reader. The screenshot reader needs Apple's command line tools (`xcode-select --install`); without them screenshots are withheld instead of redacted.
+
+The install includes PyTorch, which is what runs the model on the GPU. To save the 560 MB download, `redactd setup --small` skips the full weights; long output is then checked on the CPU, several times slower, with the same results. `redactd start --cpu` does the same for one run.
 
 ## Use
 
