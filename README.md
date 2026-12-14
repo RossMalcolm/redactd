@@ -74,6 +74,7 @@ Screenshots are redacted by default. `redactd start --images withhold` replaces 
 
 - **It can hide harmless text,** such as an unusual commit hash or a long random-looking identifier. In everyday output from ten open-source projects it changed 2.7% of tool outputs.
 - **Redaction blocks tasks that need the secret itself,** such as copying a credential from one file to another.
+- **Answers about what not to commit get less specific.** One blind model grader found guarded answers no worse overall (worse in 102 of 287 pairs, better in 107), but clearly worse in 12 of 36 pairs for a "what should not be committed" question, where the secret is the finding. A second grader has not finished.
 - **It only looks at tool output.** Secrets you type into a prompt are not touched.
 - **Screenshots: text only.** QR codes and barcodes are not read. The screenshot test used one test site with little other text, so how often it paints over harmless text on real pages is not measured.
 - **It was tested with planted secrets,** not against someone deliberately encoding a secret to get past it.
