@@ -3,6 +3,8 @@
     redactd setup               download the model, make a local certificate, build the screenshot reader
     redactd run claude          start the guard if needed, then start the agent behind it
     redactd status              is it running, and what has it redacted
+    redactd ui                  open the menu bar app: a notice for each redaction, and what was hidden
+    redactd events              list what was hidden since the guard started
     redactd stop                stop the background process
     redactd doctor              check the installation
     redactd scrub FILE          redact a file or piped text and print it
@@ -102,6 +104,12 @@ def setup(args) -> int:
     except (OSError, subprocess.CalledProcessError):
         say("!", "screenshot reader not built: install Apple's command line tools with `xcode-select --install`, "
                  "then run `redactd setup` again. Until then screenshots are withheld.")
+    try:
+        from redactd.ui.build import build_app
+        build_app()
+        say("✓", "menu bar app built (open it with `redactd ui`)")
+    except (OSError, subprocess.CalledProcessError):
+        say("!", "menu bar app not built; it needs Apple's command line tools and macOS 13 or newer. Everything else works without it.")
     print("Ready. Start an agent with:  redactd run claude")
     return 0
 
@@ -140,6 +148,19 @@ def need_setup():
         raise SystemExit("redactd is not set up yet. Run:  redactd setup")
 
 
+ASK_SECONDS = 60   # how long a request is held for your answer before the secret is redacted
+
+
+def open_app():
+    """Open the menu bar app if it is not open. The question before redacting is shown there, so asking needs it."""
+    try:
+        from redactd.ui.build import build_app
+        subprocess.run(["open", "-g", str(build_app()), "--args", str(paths.SOCK)], check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError):
+        print("redactd could not open its menu bar app, so it cannot ask you before redacting: it will redact "
+              "without asking. Run `redactd ui` to see why.", file=sys.stderr)
+
+
 def start(args) -> int:
     need_setup()
     if pid():
@@ -149,18 +170,25 @@ def start(args) -> int:
             return 1
         if not getattr(args, "quiet", False):
             print(f"redactd is already running on 127.0.0.1:{s.get('port')}")
+        if s.get("ask"):
+            open_app()
         return 0
     if listening(paths.PORT):
         raise SystemExit(f"port {paths.PORT} is in use by another program. Set REDACTD_PORT to another port.")
     command = [sys.executable, "-m", "redactd.daemon", "--port", str(paths.PORT), "--images", getattr(args, "images", None) or "redact"]
     if getattr(args, "cpu", False):
         command.append("--cpu")
+    asking = not getattr(args, "no_ask", False)
+    if asking:
+        command += ["--ask", str(ASK_SECONDS)]
     with paths.LOG.open("a") as log:
         proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     print("starting redactd (loading the model)...", end="", flush=True, file=sys.stderr)
     for _ in range(600):
         if listening(paths.PORT):
             print(" ready", file=sys.stderr)
+            if asking:
+                open_app()
             return 0
         if proc.poll() is not None:
             break
@@ -201,7 +229,8 @@ def status(args) -> int:
         print("redactd is not running. Start an agent with `redactd run claude`, or the guard alone with `redactd start`.")
         return 1
     print(f"redactd {s.get('version')} is running on 127.0.0.1:{s.get('port')} (process {n}, started {ago(s.get('started'))})")
-    rows = [("screenshot setting", s.get("screenshots")), ("long output checked on", s.get("long_output", "CPU")),
+    rows = [("asks before redacting", "yes (in the menu bar app; redacts if you do not answer)" if s.get("ask") else "no"),
+            ("screenshot setting", s.get("screenshots")), ("long output checked on", s.get("long_output", "CPU")),
             ("requests with tool output", f"{s.get('requests', 0)} (last {ago(s.get('last'))})"),
             ("tool outputs checked", s.get("strings", 0)), ("tool outputs redacted", s.get("redacted", 0)),
             ("screenshots checked", s.get("images", 0)), ("screenshots painted", s.get("images_redacted", 0)),
@@ -268,6 +297,43 @@ def scrub(args) -> int:
     return 0
 
 
+def ui(args) -> int:
+    """Open the menu bar app. It shows redactions from the running guard and waits for one if none is running."""
+    from redactd.ui.build import build_app
+    try:
+        app = build_app()
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise SystemExit("could not build the menu bar app; it needs Apple's command line tools (`xcode-select --install`) "
+                         f"and macOS 13 or newer.\n{getattr(e, 'stderr', '') or e}")
+    subprocess.run(["open", "-g", str(app), "--args", str(paths.SOCK)], check=True)
+    print("redactd is in the menu bar (a shield icon). Quit it from its own panel.")
+    return 0
+
+
+def events(args) -> int:
+    """Print what was hidden since the guard started. Values are shown as their first four characters."""
+    from redactd.events import ask
+    if not pid() or not paths.SOCK.exists():
+        print("redactd is not running, so there is nothing to list. Redactions are kept in memory only.")
+        return 1
+    rows = [m for m in ask(paths.SOCK) if m["type"] == "event"]
+    if args.json:
+        print(json.dumps(rows))
+        return 0
+    if not rows:
+        print("nothing redacted since redactd started")
+    for m in rows:
+        what = {"screenshot": "screenshot", "screenshot_withheld": "screenshot withheld"}.get(m["kind"], m["command"] or m.get("tool") or "tool output")
+        what += "   [sent as is, your choice]" if m.get("status") == "sent" else ""
+        print(f"{time.strftime('%H:%M:%S', time.localtime(m['ts']))}  {what[:60]}")
+        print(f"          {m['where'][:120]}" + (f"   ({m['preview']} {m['length']} characters)" if m["length"] else ""))
+        place = [m.get("path") or "", f"in {m['cwd']}" if m.get("cwd") and not str(m.get("path", "")).startswith("/") else "",
+                 f"line {m['line']} of {m['lines']}" if m.get("line") else ""]
+        if any(place):
+            print("          " + " · ".join(x for x in place if x))
+    return 0
+
+
 def gpu_check() -> tuple[str, bool, str]:
     """Long output is several times faster on the Apple GPU; without it the guard still works, on the CPU."""
     import importlib.util
@@ -318,6 +384,7 @@ def main(argv=None) -> int:
         p = sub.add_parser(name, help=text)
         p.add_argument("--images", choices=paths.IMAGE_MODES, help="what to do with screenshots (default: redact)")
         p.add_argument("--cpu", action="store_true", help="never use the Apple GPU")
+        p.add_argument("--no-ask", action="store_true", help="redact without asking first")
         if name == "run":
             p.add_argument("agent", nargs=argparse.REMAINDER, help="the agent's command and its arguments")
         p.set_defaults(fn=fn)
@@ -325,6 +392,10 @@ def main(argv=None) -> int:
     p = sub.add_parser("status", help="is it running, and what has it redacted")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=status)
+    sub.add_parser("ui", help="open the menu bar app").set_defaults(fn=ui)
+    p = sub.add_parser("events", help="list what was hidden since the guard started")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=events)
     sub.add_parser("doctor", help="check the installation").set_defaults(fn=doctor)
     sub.add_parser("env", help="print the variables `run` sets").set_defaults(fn=env)
     p = sub.add_parser("scrub", help="redact a file or piped text and print it")

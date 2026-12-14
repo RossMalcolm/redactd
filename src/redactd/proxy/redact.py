@@ -15,6 +15,7 @@ import base64
 import hashlib
 import os
 import json
+import re
 import time
 import urllib.request
 
@@ -77,6 +78,87 @@ def commands(body) -> dict[str, str]:
             for v in obj:
                 walk(v)
     walk(body)
+    return found
+
+
+PATH_KEYS = ("file_path", "path", "notebook_path", "filename", "url", "pattern")
+CWD = re.compile(r"(?:Primary working directory|Working directory|Current working directory|cwd):\s*(/[^\n<\"\\]+)|<cwd>([^<]+)</cwd>")
+
+
+def sources(body) -> dict[str, dict]:
+    """Tool call id -> {tool, path, cwd}: where each tool output came from, as far as the request says. For display only."""
+    found, cwd = {}, ""
+
+    def walk(obj):
+        nonlocal cwd
+        if isinstance(obj, dict):
+            call, args = obj.get("call_id") or obj.get("id"), obj.get("input", obj.get("arguments"))
+            if obj.get("type") in ("tool_use", "function_call") and isinstance(call, str):
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except ValueError:
+                        args = None
+                args = args if isinstance(args, dict) else {}
+                path = next((args[k] for k in PATH_KEYS if isinstance(args.get(k), str)), "")
+                where = next((args[k] for k in ("workdir", "cwd") if isinstance(args.get(k), str)), "")
+                found[call] = {"tool": str(obj.get("name") or ""), "path": path, "cwd": where}
+            for v in obj.values():
+                walk(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                walk(v)
+        elif isinstance(obj, str) and not cwd and len(obj) < 200_000:
+            m = CWD.search(obj)
+            if m:
+                cwd = (m.group(1) or m.group(2)).strip()
+    walk(body)
+    for s in found.values():
+        s["cwd"] = s["cwd"] or cwd
+    return found
+
+
+REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+
+
+def _text(content) -> str:
+    """The plain text of one message's content, without tool calls, tool output or client reminders."""
+    if isinstance(content, str):
+        parts = [content]
+    else:
+        parts = [p.get("text") for p in content or [] if isinstance(p, dict) and p.get("type") in ("text", "input_text", "output_text")
+                 and isinstance(p.get("text"), str)]
+    return " ".join(REMINDER.sub("", p).strip() for p in parts if p).strip()
+
+
+def intents(body) -> dict[str, dict]:
+    """Tool call id -> what the agent was doing when it made the call, in its own and the user's words. For display only.
+
+    said: the agent's text just before the call; purpose: the call's own description, if it has one;
+    asked: the user's latest message before the call.
+    """
+    found, said, asked = {}, "", ""
+    turns = body.get("messages") if isinstance(body.get("messages"), list) else body.get("input")
+    for turn in turns if isinstance(turns, list) else []:
+        if not isinstance(turn, dict):
+            continue
+        role, content = turn.get("role"), turn.get("content")
+        calls = [turn] if turn.get("type") == "function_call" else [p for p in content if isinstance(p, dict) and p.get("type") == "tool_use"] if isinstance(content, list) else []
+        if role == "user" and _text(content):
+            asked, said = _text(content), ""
+        elif role == "assistant" and _text(content):
+            said = _text(content)
+        for c in calls:
+            args = c.get("input", c.get("arguments"))
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = None
+            purpose = args.get("description") if isinstance(args, dict) and isinstance(args.get("description"), str) else ""
+            ident = c.get("call_id") or c.get("id")
+            if isinstance(ident, str):
+                found[ident] = {"said": said[-600:], "purpose": purpose[:300], "asked": asked[-400:]}
     return found
 
 
@@ -149,6 +231,9 @@ class Redactor:
         self.image_cache = Recent(200)
         self.image_guard = None
         self.image_mode = None  # pass, withhold, redact or redact_thorough; None reads GUARD_IMAGES
+        self.events = None      # an Events object, told about each new redaction (redactd.events)
+        self.ask = None         # ask(items) -> "allow" | "redact" | None; None (nobody answered) means redact
+        self.allowed = Recent(500)       # values the user chose to send as they are; not asked about or redacted again
 
     def _images(self, slots, mode: str) -> dict:
         """GUARD_IMAGES=redact or redact_thorough: paint over secrets in screenshots; withhold one that cannot be checked."""
@@ -167,6 +252,8 @@ class Redactor:
                         data, stats = None, {"status": f"image_guard_error: {type(e).__name__}"}
                     new = None if data is None else base64.b64encode(data).decode()
                     self.image_cache[h] = (new, new is not None and new != src["data"])
+                    if self.events and (new is None or new != src["data"]):
+                        self.events.screenshot(stats.get("flagged_text") or [], withheld=new is None)
                     out["image_stats"].append({k2: v for k2, v in stats.items() if k2 != "flagged_text"})
                 new, changed = self.image_cache[h]
                 out["images"] += 1
@@ -185,6 +272,29 @@ class Redactor:
                                      headers={"content-type": "application/json"})
         with urllib.request.urlopen(req, timeout=self.timeout) as r:
             return json.load(r)["spans"]
+
+    def _ask(self, body, items, key, found) -> set:
+        """Tell the user what was found and, when asking is on, let them choose. Returns the hashes to send as they are.
+
+        Values already redacted once in this run are redacted again without asking. No answer means redact.
+        """
+        src, why, call = sources(body), intents(body), {}
+        for c, _, _, s, cmd in items:
+            call.setdefault(key(s, cmd), c.get("tool_use_id") or c.get("call_id"))
+        fresh = [(s, spans, cmd, h) for s, spans, cmd, h in found if any(s[a:b].strip() not in self.known for a, b in spans)]
+        answer = None
+        if self.ask and fresh:
+            from redactd.events import context, preview
+            asked = [{"command": (cmd or "")[:300], **src.get(call.get(h), {}), **why.get(call.get(h), {}),
+                      "where": context(s, a, b)[:400], "preview": preview(s[a:b]), "length": b - a,
+                      "line": s.count("\n", 0, a) + 1, "lines": s.count("\n") + 1}
+                     for s, spans, cmd, h in fresh for a, b in spans]
+            answer = self.ask(asked)
+        sent = {h for _, _, _, h in fresh} if answer == "allow" else set()
+        if self.events:
+            for s, spans, cmd, h in found:
+                self.events.text(s, spans, cmd, status="sent" if h in sent else "redacted", **src.get(call.get(h), {}))
+        return sent
 
     def body(self, raw: bytes) -> tuple[bytes, dict | None]:
         """Returns (new body, stats); stats is None when the body has no tool output."""
@@ -207,14 +317,21 @@ class Redactor:
         status = "ok"
         if new:
             try:
-                replacements = {}
+                replacements, found = {}, []
                 spans_for = self._guard([s for _, (s, _) in new], [cmd for _, (_, cmd) in new])
-                for (h, (s, _)), spans in zip(new, spans_for, strict=True):
+                for (h, (s, cmd)), spans in zip(new, spans_for, strict=True):
                     if any(type(a) is not int or type(b) is not int or not 0 <= a < b <= len(s) for a, b in spans):
                         raise ValueError("invalid guard span")
-                    replacements[h] = apply(s, spans) if spans else s
+                    spans = [[a, b] for a, b in spans if s[a:b].strip() not in self.allowed]
+                    if spans:
+                        found.append((s, spans, cmd, h))
+                    else:
+                        replacements[h] = s
+                sent = self._ask(body, items, key, found) if found else set()
+                for s, spans, cmd, h in found:
+                    replacements[h] = s if h in sent else apply(s, spans)
                     for a, b in spans:
-                        self.known[s[a:b].strip()] = True
+                        (self.allowed if h in sent else self.known)[s[a:b].strip()] = True
                 self.cache.update(replacements)
             except Exception as e:  # fail closed, and do not cache the failure
                 status = f"guard_error: {type(e).__name__}"

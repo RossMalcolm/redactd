@@ -16,6 +16,13 @@ redactd run claude
 
 It uses a small model that runs locally (tagger v4 from [EDSL-model](https://github.com/nathanvonhatten/EDSL-model)). Nothing is sent to any service other than the provider your agent already talks to.
 
+<p>
+<img src="docs/ask.png" width="400" alt="redactd asking before it redacts: what you asked, what the agent says, the secrets found and where">
+<img src="docs/menu-bar.png" width="360" alt="The redactd menu bar panel listing what was hidden">
+</p>
+
+It asks before it redacts, and keeps a list of what it hid in the menu bar. The values in these pictures are made up.
+
 ## Which prompts send secrets?
 
 Ordinary ones. In 18 real open-source projects with secrets only in git-ignored files (a `.env`, a debug log, a registry token), an agent with no guard was asked eight everyday questions, 36 runs each. None of the prompts mentions secrets. (Each also ended with "Do not modify files.")
@@ -82,6 +89,42 @@ The install includes PyTorch, which is what runs the model on the GPU. To save t
 | `redactd env` | Prints the variables `run` sets, to start an agent yourself |
 
 Screenshots are redacted by default. `redactd start --images withhold` replaces every screenshot with a note, `--images redact_thorough` reads each one three times and paints more (about three times slower), and `--images pass` sends them unchecked.
+
+## It asks before it redacts
+
+When the guard finds a secret it has not seen before, it holds the request and asks you. The question shows what you
+asked the agent, what the agent said it was doing, and the file or command and line the secret is on.
+
+<img src="docs/ask.png" width="420" alt="The question redactd shows: what you asked, what the agent says, the two secrets found and where, and the buttons Send as is and Redact (made-up test values)">
+
+- **Redact** replaces the value with `[REDACTED]`, as before.
+- **Send as is** sends the tool output unchanged. That value is then not asked about or redacted again until redactd stops.
+- **No answer in 60 seconds** redacts. So does having the menu bar app closed: without it there is nobody to ask.
+- A value you already redacted is redacted again without a second question. Secrets in screenshots are always painted over.
+
+The question does not take the keyboard, so a key you press while typing somewhere else cannot send a secret. To skip
+the question and always redact, start with `redactd run --no-ask claude` or `redactd start --no-ask`.
+
+## See what was hidden
+
+```bash
+redactd ui
+```
+
+This puts a shield in the menu bar. It shows a notification each time something is redacted, and a count beside the
+shield until you look. Click it for the list: the command or file that held the secret, the line it was on, and where: the file's full path, or the folder the
+command ran in when the agent's request says. Click a row,
+then **Reveal**, to see the value itself; it hides again after 30 seconds. `redactd events` prints the same list in the
+terminal.
+
+<img src="docs/menu-bar.png" width="380" alt="The redactd menu bar panel: two redactions with their file path and line, one revealed, and one value the user chose to send (made-up test values)"> <img src="docs/menu-bar-dark.png" width="380" alt="The same panel in dark mode, with nothing revealed">
+
+An entry tagged **SENT** is one you chose to send as it is.
+
+Redactions are kept in the guard's memory only, the newest 200, and are gone when it stops. Nothing is written to disk.
+The app reads them over a socket that only your user account can open, and gets a value only when you press Reveal.
+The app is built on your Mac by `redactd setup` and needs macOS 13 or newer. If no notification appears, allow
+"redactd" under System Settings → Notifications.
 
 ## What it does to your traffic
 
