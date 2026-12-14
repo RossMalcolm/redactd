@@ -62,7 +62,18 @@ Redacting is the default because withholding screenshots costs answers: with eve
 
 ## Install
 
-Needs an Apple-silicon Mac and Python 3.12 or newer. From a clone of this repository:
+What you need:
+
+| | Needed for | Without it |
+|---|---|---|
+| A Mac with Apple silicon | running the model on the GPU | on an Intel Mac long output is checked on the CPU, several times slower |
+| Python 3.12 or newer | everything | the install refuses to run |
+| Apple's command line tools (`xcode-select --install`; free, about 2 GB, no Xcode needed) | building the screenshot reader and the menu bar app | screenshots are withheld instead of redacted, and redactd redacts without asking first. Text is still redacted |
+| macOS 13 or newer | the menu bar app | redactd redacts without asking first |
+| About 2 GB of disk | PyTorch (1.1 GB) and the model (0.7 GB) | use `--small` below to skip 560 MB |
+| An agent: `claude`, `codex` or `opencode` | something to guard | `redactd scrub` still works on files and piped text |
+
+From a clone of this repository:
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install .
@@ -72,7 +83,13 @@ python3 -m venv .venv && .venv/bin/pip install .
 .venv/bin/redactd setup
 ```
 
-`setup` downloads the model (100 MB, plus 560 MB of full weights used for long output on the Mac's GPU) and checks its checksums, creates a certificate that exists only on your machine, and builds the screenshot reader. The screenshot reader needs Apple's command line tools (`xcode-select --install`); without them screenshots are withheld instead of redacted.
+`setup` downloads the model (100 MB, plus 560 MB of full weights used for long output on the Mac's GPU) and checks its checksums, creates a certificate that exists only on your machine, and builds the screenshot reader and the menu bar app. If something in the table is missing, `setup` says what, what you lose, and how to fix it, and carries on with the rest.
+
+```bash
+.venv/bin/redactd doctor
+```
+
+`doctor` checks the same things at any time and names the fix for each one that fails.
 
 The install includes PyTorch, which is what runs the model on the GPU. To save the 560 MB download, `redactd setup --small` skips the full weights; long output is then checked on the CPU, several times slower, with the same results. `redactd start --cpu` does the same for one run.
 

@@ -42,13 +42,47 @@ def say(mark: str, text: str):
 
 # ---- setup
 
+TOOLS_FIX = "install Apple's command line tools with `xcode-select --install` (free, about 2 GB, no Xcode needed), then run `redactd setup` again"
+
+
+def apple_tools() -> bool:
+    """Are Apple's command line tools installed? They hold the Swift compiler that builds the screenshot reader and the app."""
+    try:
+        r = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0 and Path(r.stdout.strip()).exists()
+
+
+def missing() -> list[tuple[str, str]]:
+    """What this Mac lacks, each with what it costs you and how to fix it. Empty when nothing is missing."""
+    import platform
+    out = []
+    if sys.platform != "darwin":
+        out.append(("macOS", "redactd is built for macOS; the screenshot reader and the menu bar app cannot be built here"))
+    elif platform.machine() != "arm64":
+        out.append(("an Apple-silicon Mac", "this Mac has an Intel processor: long output is checked on the CPU, several times slower. Nothing else changes"))
+    if sys.platform == "darwin" and not apple_tools():
+        out.append(("Apple's command line tools",
+                    "without them the screenshot reader and the menu bar app cannot be built, so screenshots are withheld instead of "
+                    "redacted and redactd redacts without asking you first. Text is still redacted. To fix: " + TOOLS_FIX))
+    if sys.platform == "darwin" and int(platform.mac_ver()[0].split(".")[0] or 0) < 13:
+        out.append(("macOS 13 or newer", "the menu bar app needs it, so on this version redactd redacts without asking you first"))
+    return out
+
+
 def fetch(name: str):
     """Download one model archive, check its SHA-256, and unpack it."""
     want, mb = ARCHIVES[name]
     target = paths.MODEL.parent / name
     target.parent.mkdir(parents=True, exist_ok=True)
     digest, done = hashlib.sha256(), 0
-    with urllib.request.urlopen(RELEASE + name, timeout=60) as r, target.open("wb") as f:
+    try:
+        r = urllib.request.urlopen(RELEASE + name, timeout=60)
+    except OSError as e:
+        raise SystemExit(f"could not download {name} ({mb} MB) from {RELEASE}: {e}\nCheck your connection and run `redactd setup` again; "
+                         "what is already downloaded is kept. `--model-from DIR` installs from a copy instead.")
+    with r, target.open("wb") as f:
         total = int(r.headers.get("content-length") or mb * 1_000_000)
         while chunk := r.read(1 << 20):
             f.write(chunk)
@@ -74,9 +108,21 @@ def make_certificate():
     paths.BUNDLE.write_text(Path(certifi.where()).read_text() + "\n" + paths.CA.read_text())
 
 
+def build_reason(e: Exception) -> str:
+    """Why a Swift build failed, in a line the user can act on."""
+    if not apple_tools():
+        return "To fix: " + TOOLS_FIX + "."
+    detail = (getattr(e, "stderr", None) or str(e)).strip().splitlines()
+    return "Apple's command line tools are installed but the build failed" + (f": {detail[-1][:200]}" if detail else "") + \
+           ". Updating them (Software Update, or `xcode-select --install`) usually fixes it."
+
+
 def setup(args) -> int:
     paths.HOME.mkdir(parents=True, exist_ok=True)
     print(f"redactd keeps its files in {paths.HOME}")
+    lacking = missing()
+    for name, cost in lacking:
+        say("!", f"missing: {name}. {cost[0].upper() + cost[1:]}.")
     if args.model_from:
         src = Path(args.model_from).expanduser()
         if not (src / "onnx" / "tagger-int8.onnx").exists():
@@ -101,16 +147,16 @@ def setup(args) -> int:
         from redactd.proxy.imageguard import build_helper
         build_helper()
         say("✓", "screenshot reader built")
-    except (OSError, subprocess.CalledProcessError):
-        say("!", "screenshot reader not built: install Apple's command line tools with `xcode-select --install`, "
-                 "then run `redactd setup` again. Until then screenshots are withheld.")
+    except (OSError, subprocess.CalledProcessError) as e:
+        say("!", "screenshot reader not built, so screenshots are withheld instead of redacted. " + (build_reason(e) if apple_tools() else "It needs Apple's command line tools (above)."))
     try:
         from redactd.ui.build import build_app
         build_app()
         say("✓", "menu bar app built (open it with `redactd ui`)")
-    except (OSError, subprocess.CalledProcessError):
-        say("!", "menu bar app not built; it needs Apple's command line tools and macOS 13 or newer. Everything else works without it.")
-    print("Ready. Start an agent with:  redactd run claude")
+    except (OSError, subprocess.CalledProcessError) as e:
+        say("!", "menu bar app not built, so redactd redacts without asking you first and `redactd ui` does not work. " + (build_reason(e) if apple_tools() else "It needs Apple's command line tools (above)."))
+    print("Ready. Start an agent with:  redactd run claude" if not lacking else
+          "Ready, with the limits marked ! above. Start an agent with:  redactd run claude")
     return 0
 
 
@@ -156,9 +202,8 @@ def open_app():
     try:
         from redactd.ui.build import build_app
         subprocess.run(["open", "-g", str(build_app()), "--args", str(paths.SOCK)], check=True, capture_output=True)
-    except (OSError, subprocess.CalledProcessError):
-        print("redactd could not open its menu bar app, so it cannot ask you before redacting: it will redact "
-              "without asking. Run `redactd ui` to see why.", file=sys.stderr)
+    except (OSError, subprocess.CalledProcessError) as e:
+        print("redactd could not open its menu bar app, so it will redact without asking you first. " + build_reason(e), file=sys.stderr)
 
 
 def start(args) -> int:
@@ -260,7 +305,11 @@ def run(args) -> int:
         raise SystemExit("usage: redactd run AGENT [arguments]   for example: redactd run claude")
     program = shutil.which(args.agent[0])
     if not program:
-        raise SystemExit(f"{args.agent[0]}: command not found")
+        known = {"claude": "Claude Code (https://claude.com/claude-code)", "codex": "Codex CLI (https://github.com/openai/codex)",
+                 "opencode": "OpenCode (https://opencode.ai)"}
+        hint = f" Install {known[args.agent[0]]} first, or check that it is on your PATH." if args.agent[0] in known else \
+               " Give the command you normally use to start your agent."
+        raise SystemExit(f"{args.agent[0]}: command not found.{hint}")
     args.quiet = True
     if start(args):
         return 1
@@ -303,8 +352,7 @@ def ui(args) -> int:
     try:
         app = build_app()
     except (OSError, subprocess.CalledProcessError) as e:
-        raise SystemExit("could not build the menu bar app; it needs Apple's command line tools (`xcode-select --install`) "
-                         f"and macOS 13 or newer.\n{getattr(e, 'stderr', '') or e}")
+        raise SystemExit("could not build the menu bar app. " + build_reason(e))
     subprocess.run(["open", "-g", str(app), "--args", str(paths.SOCK)], check=True)
     print("redactd is in the menu bar (a shield icon). Quit it from its own panel.")
     return 0
@@ -353,8 +401,14 @@ def doctor(args) -> int:
         ("macOS", sys.platform == "darwin", "redactd is built for macOS"),
         ("model", paths.ONNX.exists(), "run `redactd setup`"),
         ("local certificate", paths.CA.exists() and paths.BUNDLE.exists(), "run `redactd setup`"),
-        ("screenshot reader", paths.HELPER.exists(), "run `xcode-select --install`, then `redactd setup`; until then screenshots are withheld"),
+        ("Apple's command line tools", apple_tools(), TOOLS_FIX + "; they build the screenshot reader and the menu bar app"),
+        ("screenshot reader", paths.HELPER.exists(), "run `redactd setup`; until it is built screenshots are withheld instead of redacted"),
+        ("menu bar app", (paths.APP / "Contents" / "MacOS" / "redactd-bar").exists(),
+         "run `redactd setup`; until it is built redactd redacts without asking you first"),
     ]
+    for name, cost in missing():
+        if name != "Apple's command line tools":
+            checks.append((name, False, cost))
     checks.append(gpu_check())
     n = pid()
     checks.append(("background process", bool(n) and listening(port()), "not running; `redactd run` starts it"))
@@ -364,7 +418,7 @@ def doctor(args) -> int:
     bad = 0
     for name, ok, fix in checks:
         say("✓" if ok else "✗", name if ok else f"{name}: {fix}")
-        bad += not ok and name not in ("background process", "long output on the Apple GPU")
+        bad += not ok and name not in ("background process", "long output on the Apple GPU", "an Apple-silicon Mac", "macOS 13 or newer")
     found = [a for a in ("claude", "codex", "opencode") if shutil.which(a)]
     say("·", "agents found: " + (", ".join(found) or "none of claude, codex, opencode"))
     say("·", f"files: {paths.HOME}")
