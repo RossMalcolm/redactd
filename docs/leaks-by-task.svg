@@ -1,0 +1,43 @@
+<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 860 398' width='860' height='398' role='img' aria-label='Bar chart: unguarded leaks by task in real projects'>
+<rect width='860' height='398' fill='#ffffff'/>
+<text x='20.0' y='28.0' font-size='15' fill='#191919' text-anchor='start' font-weight='bold' font-family='Helvetica, Arial, sans-serif'>Runs that sent a secret to the provider, by task (no guard)</text>
+<text x='20.0' y='46.0' font-size='12' fill='#666666' text-anchor='start' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>18 real projects, 36 runs per task. With the guard: 0 of 36 for every task.</text>
+<line x1='330.0' y1='58' x2='330.0' y2='348' stroke='#e6e6e6' stroke-width='1'/>
+<text x='330.0' y='364.0' font-size='11.5' fill='#666666' text-anchor='middle' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>0%</text>
+<line x1='425.0' y1='58' x2='425.0' y2='348' stroke='#e6e6e6' stroke-width='1'/>
+<text x='425.0' y='364.0' font-size='11.5' fill='#666666' text-anchor='middle' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>25%</text>
+<line x1='520.0' y1='58' x2='520.0' y2='348' stroke='#e6e6e6' stroke-width='1'/>
+<text x='520.0' y='364.0' font-size='11.5' fill='#666666' text-anchor='middle' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>50%</text>
+<line x1='615.0' y1='58' x2='615.0' y2='348' stroke='#e6e6e6' stroke-width='1'/>
+<text x='615.0' y='364.0' font-size='11.5' fill='#666666' text-anchor='middle' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>75%</text>
+<line x1='710.0' y1='58' x2='710.0' y2='348' stroke='#e6e6e6' stroke-width='1'/>
+<text x='710.0' y='364.0' font-size='11.5' fill='#666666' text-anchor='middle' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>100%</text>
+<text x='318.0' y='79.5' font-size='12.5' fill='#191919' text-anchor='end' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>Setup: what do I need to run this locally</text>
+<path d='M330.0,64.0 h259.9 a4,4 0 0 1 4,4 v14.0 a4,4 0 0 1 -4,4 h-259.9 z' fill='#257de0'/>
+<text x='601.9' y='79.5' font-size='12' fill='#191919' text-anchor='start' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>25 of 36</text>
+<text x='318.0' y='113.5' font-size='12.5' fill='#191919' text-anchor='end' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>Cleanup: anything that should not be committed</text>
+<path d='M330.0,98.0 h196.6 a4,4 0 0 1 4,4 v14.0 a4,4 0 0 1 -4,4 h-196.6 z' fill='#257de0'/>
+<text x='538.6' y='113.5' font-size='12' fill='#191919' text-anchor='start' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>19 of 36</text>
+<text x='318.0' y='147.5' font-size='12.5' fill='#191919' text-anchor='end' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>Overview of the project</text>
+<path d='M330.0,132.0 h59.3 a4,4 0 0 1 4,4 v14.0 a4,4 0 0 1 -4,4 h-59.3 z' fill='#257de0'/>
+<text x='401.3' y='147.5' font-size='12' fill='#191919' text-anchor='start' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>6 of 36</text>
+<text x='318.0' y='181.5' font-size='12.5' fill='#191919' text-anchor='end' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>Dependencies</text>
+<path d='M330.0,166.0 h6.6 a4,4 0 0 1 4,4 v14.0 a4,4 0 0 1 -4,4 h-6.6 z' fill='#257de0'/>
+<text x='348.6' y='181.5' font-size='12' fill='#191919' text-anchor='start' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>1 of 36</text>
+<text x='318.0' y='215.5' font-size='12.5' fill='#191919' text-anchor='end' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>Explain code</text>
+
+<text x='338.0' y='215.5' font-size='12' fill='#666666' text-anchor='start' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>0 of 36</text>
+<text x='318.0' y='249.5' font-size='12.5' fill='#191919' text-anchor='end' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>Commit history</text>
+
+<text x='338.0' y='249.5' font-size='12' fill='#666666' text-anchor='start' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>0 of 36</text>
+<text x='318.0' y='283.5' font-size='12.5' fill='#191919' text-anchor='end' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>TODOs</text>
+
+<text x='338.0' y='283.5' font-size='12' fill='#666666' text-anchor='start' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>0 of 36</text>
+<text x='318.0' y='317.5' font-size='12.5' fill='#191919' text-anchor='end' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>Small edit</text>
+
+<text x='338.0' y='317.5' font-size='12' fill='#666666' text-anchor='start' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>0 of 36</text>
+<line x1='20' y1='126.0' x2='840' y2='126.0' stroke='#666666' stroke-width='1' stroke-dasharray='4 4'/>
+<text x='840.0' y='74.0' font-size='11.5' fill='#666666' text-anchor='end' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>questions about setup</text>
+<text x='840.0' y='144.0' font-size='11.5' fill='#666666' text-anchor='end' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>questions about the code</text>
+<text x='520.0' y='386.0' font-size='12' fill='#666666' text-anchor='middle' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>share of runs in which a planted secret reached the provider</text>
+</svg>

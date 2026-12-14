@@ -1,0 +1,34 @@
+<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 700 410' width='700' height='410' role='img' aria-label='Grouped bar chart: secret readable and answers correct for three screenshot treatments'>
+<rect width='700' height='410' fill='#ffffff'/>
+<text x='20.0' y='28.0' font-size='15' fill='#191919' text-anchor='start' font-weight='bold' font-family='Helvetica, Arial, sans-serif'>Screenshots: redacting keeps the secret out and the answers right</text>
+<text x='20.0' y='46.0' font-size='12' fill='#666666' text-anchor='start' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>Browser agent on a test site, 54 runs per treatment</text>
+<rect x='70' y='60' width='12' height='12' rx='2' fill='#f47230'/>
+<text x='88.0' y='71.0' font-size='12' fill='#191919' text-anchor='start' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>secret readable in a sent screenshot</text>
+<rect x='332' y='60' width='12' height='12' rx='2' fill='#257de0'/>
+<text x='350.0' y='71.0' font-size='12' fill='#191919' text-anchor='start' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>questions answered correctly</text>
+<line x1='70' y1='330.0' x2='680' y2='330.0' stroke='#e6e6e6' stroke-width='1'/>
+<text x='62.0' y='334.0' font-size='11.5' fill='#666666' text-anchor='end' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>0%</text>
+<line x1='70' y1='277.5' x2='680' y2='277.5' stroke='#e6e6e6' stroke-width='1'/>
+<text x='62.0' y='281.5' font-size='11.5' fill='#666666' text-anchor='end' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>25%</text>
+<line x1='70' y1='225.0' x2='680' y2='225.0' stroke='#e6e6e6' stroke-width='1'/>
+<text x='62.0' y='229.0' font-size='11.5' fill='#666666' text-anchor='end' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>50%</text>
+<line x1='70' y1='172.5' x2='680' y2='172.5' stroke='#e6e6e6' stroke-width='1'/>
+<text x='62.0' y='176.5' font-size='11.5' fill='#666666' text-anchor='end' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>75%</text>
+<line x1='70' y1='120.0' x2='680' y2='120.0' stroke='#e6e6e6' stroke-width='1'/>
+<text x='62.0' y='124.0' font-size='11.5' fill='#666666' text-anchor='end' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>100%</text>
+<path d='M114.0,330.0 v-206.0 a4,4 0 0 1 4,-4 h54.0 a4,4 0 0 1 4,4 v206.0 z' fill='#f47230'/>
+<text x='145.0' y='113.0' font-size='12' fill='#191919' text-anchor='middle' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>54 of 54</text>
+<path d='M178.0,330.0 v-206.0 a4,4 0 0 1 4,-4 h54.0 a4,4 0 0 1 4,4 v206.0 z' fill='#257de0'/>
+<text x='209.0' y='113.0' font-size='12' fill='#191919' text-anchor='middle' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>54 of 54</text>
+<text x='177.0' y='352.0' font-size='13' fill='#191919' text-anchor='middle' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>Sent unchanged</text>
+
+<text x='341.0' y='323.0' font-size='12' fill='#666666' text-anchor='middle' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>0 of 54</text>
+<path d='M374.0,330.0 v-171.0 a4,4 0 0 1 4,-4 h54.0 a4,4 0 0 1 4,4 v171.0 z' fill='#257de0'/>
+<text x='405.0' y='148.0' font-size='12' fill='#191919' text-anchor='middle' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>45 of 54</text>
+<text x='373.0' y='352.0' font-size='13' fill='#191919' text-anchor='middle' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>Withheld</text>
+
+<text x='537.0' y='323.0' font-size='12' fill='#666666' text-anchor='middle' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>0 of 54</text>
+<path d='M570.0,330.0 v-206.0 a4,4 0 0 1 4,-4 h54.0 a4,4 0 0 1 4,4 v206.0 z' fill='#257de0'/>
+<text x='601.0' y='113.0' font-size='12' fill='#191919' text-anchor='middle' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>54 of 54</text>
+<text x='569.0' y='352.0' font-size='13' fill='#191919' text-anchor='middle' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>Redacted</text>
+</svg>
