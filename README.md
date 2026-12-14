@@ -4,6 +4,8 @@ Coding and browser agents such as Claude Code, Codex and OpenCode send the outpu
 
 **redactd** runs on your Mac, sits between the agent and its provider, and removes secrets before they leave the machine. Text is replaced with `[REDACTED]`; in screenshots the line holding the secret is painted over. The agent still gets everything else, so it keeps working.
 
+![The guard runs on your Mac, between the agent and the model provider](docs/how-it-works.svg)
+
 ```bash
 redactd setup
 ```
@@ -26,6 +28,10 @@ The guard inside redactd was tested in pre-registered evaluations, described in 
 | Questions answered correctly in that browser test | 54 of 54 | 54 of 54 |
 
 It adds about 40 ms per tool output and about 250 ms per screenshot at the median on an M5 Mac.
+
+A screenshot of the test site as the provider receives it. The line under the chart held a planted API key:
+
+![A billing page screenshot with the line holding the key painted over in black](docs/redacted-screenshot.jpg)
 
 ## Install
 
