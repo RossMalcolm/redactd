@@ -18,7 +18,7 @@ It uses a small model that runs locally (tagger v4 from [EDSL-model](https://git
 
 <p>
 <img src="docs/in-use-text.png" width="430" alt="redactd in the macOS menu bar, listing a database password and an API key it hid from two tool outputs, with the command, file path and line of each">
-<img src="docs/in-use-screenshots.png" width="390" alt="redactd in the menu bar during a Claude Code session, listing six screenshots it painted over before they were sent, with one made-up test key revealed">
+<img src="docs/in-use-screenshots.png" width="390" alt="redactd in the menu bar during a Claude Code session, listing screenshots it painted over before they were sent, with one made-up test key revealed">
 </p>
 
 redactd in the menu bar: secrets hidden from text on the left, and from screenshots during a real Claude Code session on the right. The values shown are made up.
