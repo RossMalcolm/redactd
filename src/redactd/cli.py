@@ -1,0 +1,319 @@
+"""redactd: keep secrets out of what an agent sends to its model provider.
+
+    redactd setup               download the model, make a local certificate, build the screenshot reader
+    redactd run claude          start the guard if needed, then start the agent behind it
+    redactd status              is it running, and what has it redacted
+    redactd stop                stop the background process
+    redactd doctor              check the installation
+    redactd scrub FILE          redact a file or piped text and print it
+    redactd env                 print the variables `run` sets, to start an agent yourself
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.request
+from pathlib import Path
+
+from redactd import __version__, paths
+
+RELEASE = "https://github.com/nathanvonhatten/EDSL-model/releases/download/v4/"
+ARCHIVES = {  # name -> (sha256, megabytes)
+    "tagger-v4-cpu.tar.gz": ("ea15339e556d3febaf81af79454cc8d459a15ccf2afb3a87032eab812b551abf", 100),
+    "tagger-v4-weights.tar.gz": ("62bd3330a957e43a47657d9f48c7963bae7ed568ff31f4a7c3738201c2318ca9", 560),
+}
+MASK = "[REDACTED]"
+
+
+def say(mark: str, text: str):
+    print(f"  {mark} {text}")
+
+
+# ---- setup
+
+def fetch(name: str):
+    """Download one model archive, check its SHA-256, and unpack it."""
+    want, mb = ARCHIVES[name]
+    target = paths.MODEL.parent / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    digest, done = hashlib.sha256(), 0
+    with urllib.request.urlopen(RELEASE + name, timeout=60) as r, target.open("wb") as f:
+        total = int(r.headers.get("content-length") or mb * 1_000_000)
+        while chunk := r.read(1 << 20):
+            f.write(chunk)
+            digest.update(chunk)
+            done += len(chunk)
+            print(f"\r    {name}: {100 * done // total}% of {total // 1_000_000} MB", end="", flush=True)
+    print()
+    if digest.hexdigest() != want:
+        target.unlink()
+        raise SystemExit(f"{name}: checksum does not match, nothing was installed")
+    with tarfile.open(target) as t:
+        t.extractall(paths.MODEL.parent, filter="data")
+    target.unlink()
+
+
+def make_certificate():
+    """Create this machine's own certificate authority and a bundle that adds it to the usual public ones."""
+    import certifi
+    from mitmproxy.certs import CertStore
+    if not paths.CA.exists():
+        paths.CONF.mkdir(parents=True, exist_ok=True)
+        CertStore.from_store(paths.CONF, "mitmproxy", 2048)
+    paths.BUNDLE.write_text(Path(certifi.where()).read_text() + "\n" + paths.CA.read_text())
+
+
+def setup(args) -> int:
+    paths.HOME.mkdir(parents=True, exist_ok=True)
+    print(f"redactd keeps its files in {paths.HOME}")
+    if args.model_from:
+        src = Path(args.model_from).expanduser()
+        if not (src / "onnx" / "tagger-int8.onnx").exists():
+            raise SystemExit(f"no model in {src}")
+        shutil.copytree(src, paths.MODEL, dirs_exist_ok=True)
+        say("✓", f"model copied from {src}")
+    elif paths.ONNX.exists():
+        say("✓", "model already there")
+    else:
+        fetch("tagger-v4-cpu.tar.gz")
+        say("✓", "model downloaded and checked")
+    if args.full and not (paths.MODEL / "model.safetensors").exists():
+        fetch("tagger-v4-weights.tar.gz")
+        say("✓", "full weights downloaded and checked")
+    make_certificate()
+    say("✓", "local certificate ready (it is not added to your keychain)")
+    try:
+        from redactd.proxy.imageguard import build_helper
+        build_helper()
+        say("✓", "screenshot reader built")
+    except (OSError, subprocess.CalledProcessError):
+        say("!", "screenshot reader not built: install Apple's command line tools with `xcode-select --install`, "
+                 "then run `redactd setup` again. Until then screenshots are withheld.")
+    print("Ready. Start an agent with:  redactd run claude")
+    return 0
+
+
+# ---- background process
+
+def pid() -> int | None:
+    """The background process's id, if it is alive and really is redactd."""
+    try:
+        n = int(paths.PID.read_text())
+        command = subprocess.run(["ps", "-p", str(n), "-o", "command="], capture_output=True, text=True).stdout
+        return n if "redactd.daemon" in command else None
+    except (OSError, ValueError):
+        return None
+
+
+def listening(port: int) -> bool:
+    with socket.socket() as s:
+        s.settimeout(0.3)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def stats() -> dict:
+    try:
+        return json.loads(paths.STATS.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def port() -> int:
+    return stats().get("port", paths.PORT) if pid() else paths.PORT
+
+
+def need_setup():
+    if not paths.ONNX.exists() or not paths.CA.exists() or not paths.BUNDLE.exists():
+        raise SystemExit("redactd is not set up yet. Run:  redactd setup")
+
+
+def start(args) -> int:
+    need_setup()
+    if pid():
+        s = stats()
+        if getattr(args, "images", None) and s.get("screenshots") != args.images:
+            print(f"redactd is already running with screenshots set to {s.get('screenshots')}. Run `redactd stop` first to change it.")
+            return 1
+        if not getattr(args, "quiet", False):
+            print(f"redactd is already running on 127.0.0.1:{s.get('port')}")
+        return 0
+    if listening(paths.PORT):
+        raise SystemExit(f"port {paths.PORT} is in use by another program. Set REDACTD_PORT to another port.")
+    command = [sys.executable, "-m", "redactd.daemon", "--port", str(paths.PORT), "--images", getattr(args, "images", None) or "redact"]
+    if getattr(args, "cpu", False):
+        command.append("--cpu")
+    with paths.LOG.open("a") as log:
+        proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    print("starting redactd (loading the model)...", end="", flush=True, file=sys.stderr)
+    for _ in range(600):
+        if listening(paths.PORT):
+            print(" ready", file=sys.stderr)
+            return 0
+        if proc.poll() is not None:
+            break
+        time.sleep(0.1)
+    print(file=sys.stderr)
+    tail = "".join(paths.LOG.read_text(errors="replace").splitlines(keepends=True)[-8:])
+    raise SystemExit(f"redactd did not start. Last lines of {paths.LOG}:\n{tail}")
+
+
+def stop(args) -> int:
+    n = pid()
+    if not n:
+        print("redactd is not running")
+        return 0
+    os.kill(n, signal.SIGTERM)
+    for _ in range(50):
+        if not pid():
+            break
+        time.sleep(0.1)
+    print("redactd stopped. Agents started with `redactd run` can no longer reach their provider until it runs again.")
+    return 0
+
+
+def ago(ts) -> str:
+    if not ts:
+        return "never"
+    s = int(time.time() - ts)
+    return f"{s} s ago" if s < 90 else f"{s // 60} min ago" if s < 5400 else f"{s // 3600} h ago"
+
+
+def status(args) -> int:
+    n, s = pid(), stats()
+    if args.json:
+        print(json.dumps({"running": bool(n), **(s if n else {})}))
+        return 0 if n else 1
+    if not n:
+        print("redactd is not running. Start an agent with `redactd run claude`, or the guard alone with `redactd start`.")
+        return 1
+    print(f"redactd {s.get('version')} is running on 127.0.0.1:{s.get('port')} (process {n}, started {ago(s.get('started'))})")
+    rows = [("screenshot setting", s.get("screenshots")),
+            ("requests with tool output", f"{s.get('requests', 0)} (last {ago(s.get('last'))})"),
+            ("tool outputs checked", s.get("strings", 0)), ("tool outputs redacted", s.get("redacted", 0)),
+            ("screenshots checked", s.get("images", 0)), ("screenshots painted", s.get("images_redacted", 0)),
+            ("screenshots withheld", s.get("images_withheld", 0)), ("requests it could not check", s.get("errors", 0))]
+    for name, value in rows:
+        print(f"  {name:<28}{value}")
+    return 0
+
+
+# ---- running an agent
+
+def environment(p: int) -> dict:
+    proxy = f"http://127.0.0.1:{p}"
+    return {
+        "HTTPS_PROXY": proxy, "https_proxy": proxy, "NO_PROXY": "localhost,127.0.0.1,::1", "no_proxy": "localhost,127.0.0.1,::1",
+        "NODE_USE_ENV_PROXY": "1",                      # Node-based agents (Claude Code) only use the proxy with this
+        "NODE_EXTRA_CA_CERTS": str(paths.CA),           # Node adds this to its own list
+        "SSL_CERT_FILE": str(paths.BUNDLE),             # other programs replace their list with this, so it holds both
+        "REQUESTS_CA_BUNDLE": str(paths.BUNDLE),
+        "CODEX_CA_CERTIFICATE": str(paths.CA),
+        "REDACTD": "1",
+    }
+
+
+def run(args) -> int:
+    if not args.agent:
+        raise SystemExit("usage: redactd run AGENT [arguments]   for example: redactd run claude")
+    program = shutil.which(args.agent[0])
+    if not program:
+        raise SystemExit(f"{args.agent[0]}: command not found")
+    args.quiet = True
+    if start(args):
+        return 1
+    os.execve(program, args.agent, {**os.environ, **environment(port())})
+
+
+def env(args) -> int:
+    need_setup()
+    for k, v in environment(port()).items():
+        print(f"export {k}='{v}'")
+    return 0
+
+
+# ---- scrub and doctor
+
+def apply(text: str, spans) -> str:
+    out, pos = [], 0
+    for a, b in sorted(tuple(s[:2]) for s in spans):
+        if a >= pos:
+            out += [text[pos:a], MASK]
+            pos = b
+    return "".join(out + [text[pos:]])
+
+
+def scrub(args) -> int:
+    need_setup()
+    from redactd.guard.load import load_guard
+    text = Path(args.file).read_text(errors="replace") if args.file else sys.stdin.read()
+    spans = load_guard(paths.MODEL, gpu=False, say=lambda m: None)(text, args.command)
+    sys.stdout.write(apply(text, spans))
+    if args.show:
+        for a, b in spans:
+            print(f"hidden {a}-{b}: {text[a:a + 4]}… ({b - a} characters)", file=sys.stderr)
+    return 0
+
+
+def doctor(args) -> int:
+    checks = [
+        ("macOS", sys.platform == "darwin", "redactd is built for macOS"),
+        ("model", paths.ONNX.exists(), "run `redactd setup`"),
+        ("local certificate", paths.CA.exists() and paths.BUNDLE.exists(), "run `redactd setup`"),
+        ("screenshot reader", paths.HELPER.exists(), "run `xcode-select --install`, then `redactd setup`; until then screenshots are withheld"),
+    ]
+    n = pid()
+    checks.append(("background process", bool(n) and listening(port()), "not running; `redactd run` starts it"))
+    if n:
+        s = stats()
+        checks.append(("every request checked", not s.get("errors"), f"{s.get('errors')} requests could not be checked and were refused; see {paths.LOG}"))
+    bad = 0
+    for name, ok, fix in checks:
+        say("✓" if ok else "✗", name if ok else f"{name}: {fix}")
+        bad += not ok and name != "background process"
+    found = [a for a in ("claude", "codex", "opencode") if shutil.which(a)]
+    say("·", "agents found: " + (", ".join(found) or "none of claude, codex, opencode"))
+    say("·", f"files: {paths.HOME}")
+    return 1 if bad else 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="redactd", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"redactd {__version__}")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("setup", help="download the model, make a local certificate, build the screenshot reader")
+    p.add_argument("--full", action="store_true", help="also download the full weights (560 MB) for long output on the Apple GPU; needs `redactd[gpu]`")
+    p.add_argument("--model-from", metavar="DIR", help="copy the model from a folder instead of downloading it")
+    p.set_defaults(fn=setup)
+    for name, fn, text in (("start", start, "start the guard in the background"), ("run", run, "start an agent behind the guard")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("--images", choices=paths.IMAGE_MODES, help="what to do with screenshots (default: redact)")
+        p.add_argument("--cpu", action="store_true", help="never use the Apple GPU")
+        if name == "run":
+            p.add_argument("agent", nargs=argparse.REMAINDER, help="the agent's command and its arguments")
+        p.set_defaults(fn=fn)
+    sub.add_parser("stop", help="stop the background process").set_defaults(fn=stop)
+    p = sub.add_parser("status", help="is it running, and what has it redacted")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=status)
+    sub.add_parser("doctor", help="check the installation").set_defaults(fn=doctor)
+    sub.add_parser("env", help="print the variables `run` sets").set_defaults(fn=env)
+    p = sub.add_parser("scrub", help="redact a file or piped text and print it")
+    p.add_argument("file", nargs="?")
+    p.add_argument("--command", help="the shell command that printed this text, if any")
+    p.add_argument("--show", action="store_true", help="list what was hidden on standard error")
+    p.set_defaults(fn=scrub)
+    args = ap.parse_args(argv)
+    return args.fn(args) or 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

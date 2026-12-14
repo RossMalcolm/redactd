@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "redactd"
+version = "0.1.0"
+description = "Keeps secrets out of what coding and browser agents send to their model provider. Runs on your Mac."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.12"
+dependencies = [
+    "mitmproxy>=12.2",
+    "numpy>=2",
+    "onnxruntime>=1.22",
+    "tokenizers>=0.21",
+    "transformers>=5",
+    "certifi",
+]
+
+[project.optional-dependencies]
+gpu = ["torch>=2.6"]
+
+[project.scripts]
+redactd = "redactd.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+redactd = ["proxy/imgguard.swift"]

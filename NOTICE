@@ -1,0 +1,8 @@
+redactd: a local guard that keeps secrets out of what agents send to their model provider
+Copyright 2026 Nate V
+
+The trained model that redactd downloads (tagger v4, from the EDSL-model project) is fine-tuned from
+ModernBERT-base (https://huggingface.co/answerdotai/ModernBERT-base),
+copyright Answer.AI and its contributors, licensed under the Apache License,
+Version 2.0. The tokenizer files in the release are ModernBERT-base's,
+unchanged.
