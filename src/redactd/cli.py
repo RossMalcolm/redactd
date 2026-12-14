@@ -9,6 +9,7 @@
     redactd doctor              check the installation
     redactd scrub FILE          redact a file or piped text and print it
     redactd env                 print the variables `run` sets, to start an agent yourself
+    redactd global on|off       guard every Claude Code session on this Mac, not only ones started with `run`
 """
 from __future__ import annotations
 
@@ -244,6 +245,11 @@ def start(args) -> int:
 
 
 def stop(args) -> int:
+    from redactd import globalmode
+    if globalmode.is_on():
+        print("Global mode is on: every Claude Code session on this Mac needs the guard, and it restarts by itself.\n"
+              "Run `redactd global off` to stop it and put Claude Code's settings back.")
+        return 1
     n = pid()
     if not n:
         print("redactd is not running")
@@ -274,7 +280,10 @@ def status(args) -> int:
         print("redactd is not running. Start an agent with `redactd run claude`, or the guard alone with `redactd start`.")
         return 1
     print(f"redactd {s.get('version')} is running on 127.0.0.1:{s.get('port')} (process {n}, started {ago(s.get('started'))})")
-    rows = [("asks before redacting", "yes (in the menu bar app; redacts if you do not answer)" if s.get("ask") else "no"),
+    from redactd import globalmode
+    rows = [("global mode", "on: every Claude Code session is guarded, and the guard starts at login" if globalmode.is_on()
+             else "off: only agents started with `redactd run`"),
+            ("asks before redacting", "yes (in the menu bar app; redacts if you do not answer)" if s.get("ask") else "no"),
             ("screenshot setting", s.get("screenshots")), ("long output checked on", s.get("long_output", "CPU")),
             ("requests with tool output", f"{s.get('requests', 0)} (last {ago(s.get('last'))})"),
             ("tool outputs checked", s.get("strings", 0)), ("tool outputs redacted", s.get("redacted", 0)),
@@ -314,6 +323,59 @@ def run(args) -> int:
     if start(args):
         return 1
     os.execve(program, args.agent, {**os.environ, **environment(port())})
+
+
+def global_(args) -> int:
+    """Guard every Claude Code session on this Mac, or stop doing so."""
+    from redactd import globalmode as g
+    if args.state == "status":
+        print("Global mode is " + ("on." if g.is_on() else "off."))
+        for p in g.problems():
+            print(f"  ! {p}")
+        return 0
+    if args.state == "off":
+        if not g.is_on():
+            print("Global mode is already off.")
+            return 0
+        g.disable()
+        for _ in range(100):
+            if not pid() and not listening(paths.PORT):
+                break
+            time.sleep(0.1)
+        print(f"Global mode is off. The guard is stopped, its login item is removed, and {g.SETTINGS} is as it was.\n"
+              "Claude Code sessions that are open now were started with the guard's settings: close and reopen them, "
+              "or they cannot reach their provider.")
+        return 0
+    need_setup()
+    if g.is_on():
+        print("Global mode is already on.")
+        return 0
+    if pid():   # a guard started by hand would hold the port the login item needs
+        os.kill(pid(), signal.SIGTERM)
+        for _ in range(100):
+            if not pid() and not listening(paths.PORT):
+                break
+            time.sleep(0.1)
+    command = [sys.executable, "-m", "redactd.daemon", "--port", str(paths.PORT), "--images", args.images or "redact", "--open-app"]
+    command += [] if args.no_ask else ["--ask", str(ASK_SECONDS)]
+    command += ["--cpu"] if args.cpu else []
+    g.enable(environment(paths.PORT), command)
+    print("starting redactd (loading the model)...", end="", flush=True, file=sys.stderr)
+    for _ in range(600):
+        if listening(paths.PORT):
+            break
+        time.sleep(0.1)
+    else:
+        g.disable()
+        raise SystemExit(f"\nthe guard did not start, so global mode was turned off again. See {paths.LOG}")
+    print(" ready", file=sys.stderr)
+    print(f"Global mode is on.\n"
+          f"  - {g.SETTINGS} now points Claude Code at the guard (a copy of the file as it was: {g.BACKUP.name}).\n"
+          f"  - A login item keeps the guard running and restarts it if it stops.\n"
+          "New Claude Code sessions are guarded, however they are started. Sessions already open are not; restart them.\n"
+          "Turn it off with `redactd global off` before you remove or move redactd: while it is on, Claude Code cannot "
+          "reach its provider without the guard.")
+    return 0
 
 
 def env(args) -> int:
@@ -409,6 +471,10 @@ def doctor(args) -> int:
     for name, cost in missing():
         if name != "Apple's command line tools":
             checks.append((name, False, cost))
+    from redactd import globalmode
+    if globalmode.is_on():
+        wrong = globalmode.problems()
+        checks.append(("global mode", not wrong, "; ".join(wrong) + ". Run `redactd global off`, then `redactd global on`"))
     checks.append(gpu_check())
     n = pid()
     checks.append(("background process", bool(n) and listening(port()), "not running; `redactd run` starts it"))
@@ -443,6 +509,12 @@ def main(argv=None) -> int:
             p.add_argument("agent", nargs=argparse.REMAINDER, help="the agent's command and its arguments")
         p.set_defaults(fn=fn)
     sub.add_parser("stop", help="stop the background process").set_defaults(fn=stop)
+    p = sub.add_parser("global", help="guard every Claude Code session on this Mac (on, off, status)")
+    p.add_argument("state", choices=("on", "off", "status"))
+    p.add_argument("--images", choices=paths.IMAGE_MODES, help="what to do with screenshots (default: redact)")
+    p.add_argument("--cpu", action="store_true", help="never use the Apple GPU")
+    p.add_argument("--no-ask", action="store_true", help="redact without asking first")
+    p.set_defaults(fn=global_)
     p = sub.add_parser("status", help="is it running, and what has it redacted")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=status)

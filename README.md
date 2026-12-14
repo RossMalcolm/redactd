@@ -17,6 +17,13 @@ redactd run claude
 It uses a small model that runs locally (tagger v4 from [EDSL-model](https://github.com/nathanvonhatten/EDSL-model)). Nothing is sent to any service other than the provider your agent already talks to.
 
 <p>
+<img src="docs/in-use-text.png" width="430" alt="redactd in the macOS menu bar, listing a database password and an API key it hid from two tool outputs, with the command, file path and line of each">
+<img src="docs/in-use-screenshots.png" width="390" alt="redactd in the menu bar during a Claude Code session, listing six screenshots it painted over before they were sent, with one made-up test key revealed">
+</p>
+
+redactd in the menu bar: secrets hidden from text on the left, and from screenshots during a real Claude Code session on the right. The values shown are made up.
+
+<p>
 <img src="docs/ask.png" width="400" alt="redactd asking before it redacts: what you asked, what the agent says, the secrets found and where">
 <img src="docs/menu-bar.png" width="360" alt="The redactd menu bar panel listing what was hidden">
 </p>
@@ -106,6 +113,31 @@ The install includes PyTorch, which is what runs the model on the GPU. To save t
 | `redactd env` | Prints the variables `run` sets, to start an agent yourself |
 
 Screenshots are redacted by default. `redactd start --images withhold` replaces every screenshot with a note, `--images redact_thorough` reads each one three times and paints more (about three times slower), and `--images pass` sends them unchecked.
+
+## Guard every Claude Code session
+
+`redactd run claude` guards the one session it starts. To guard every Claude Code session on the Mac, however it is
+started (a terminal, the desktop app, an editor):
+
+```bash
+redactd global on
+```
+
+This changes two things, and `redactd global off` undoes both:
+
+- It adds the proxy settings to the `env` block of Claude Code's own settings file, `~/.claude/settings.json`, which
+  Claude Code applies to every session. A copy of the file as it was is kept beside it.
+- It adds a login item that starts the guard when you log in and restarts it if it stops.
+
+The menu bar panel has a switch for the same thing, **Guard every Claude Code session**; it runs these two commands
+for you.
+
+<img src="docs/menu-bar-global.png" width="380" alt="The menu bar panel with the switch Guard every Claude Code session turned on">
+
+Sessions that are already open are not affected until you restart them. While global mode is on, Claude Code cannot
+reach its provider unless the guard is running, so run `redactd global off` before you move or remove redactd.
+`redactd status` and `redactd doctor` say whether it is on. Global mode covers Claude Code only; start Codex and
+OpenCode with `redactd run`.
 
 ## It asks before it redacts
 

@@ -1,8 +1,11 @@
 """Build the menu bar app on this machine: one Swift file, compiled into a small app bundle."""
 from __future__ import annotations
 
+import json
+import os
 import plistlib
 import subprocess
+import sys
 from pathlib import Path
 
 from redactd import __version__, paths
@@ -13,6 +16,11 @@ BINARY = paths.APP / "Contents" / "MacOS" / "redactd-bar"
 
 def build_app(force: bool = False) -> Path:
     """Compile the app if it is missing or older than its source. Needs Apple's command line tools."""
+    # How the app runs redactd itself, for its global-protection switch.
+    paths.HOME.mkdir(parents=True, exist_ok=True)
+    (paths.HOME / "cli.json").write_text(json.dumps({
+        "command": [sys.executable, "-c", "from redactd.cli import main; raise SystemExit(main())"],
+        "env": {k: v for k, v in os.environ.items() if k.startswith("REDACTD_")}}))
     if not force and BINARY.exists() and BINARY.stat().st_mtime >= SOURCE.stat().st_mtime:
         return paths.APP
     BINARY.parent.mkdir(parents=True, exist_ok=True)

@@ -89,7 +89,7 @@ class Guard:
             message.content = new
 
 
-async def serve(port: int, images: str, gpu: bool | None, ask: float = 0):
+async def serve(port: int, images: str, gpu: bool | None, ask: float = 0, open_app: bool = False):
     from mitmproxy.options import Options
     from mitmproxy.tools.dump import DumpMaster
 
@@ -111,6 +111,9 @@ async def serve(port: int, images: str, gpu: bool | None, ask: float = 0):
         loop.add_signal_handler(sig, master.shutdown)
     ui = await events.serve(paths.SOCK, {"version": __version__, "port": port, "screenshots": images, "ask": bool(ask)})
     print(f"redactd {__version__} listening on 127.0.0.1:{port}, screenshots: {images}", flush=True)
+    if open_app and paths.APP.exists():   # started at login, with nobody to run `redactd ui`
+        import subprocess
+        subprocess.Popen(["open", "-g", str(paths.APP), "--args", str(paths.SOCK)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         await master.run()
     finally:
@@ -123,12 +126,13 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=paths.PORT)
     ap.add_argument("--images", choices=paths.IMAGE_MODES, default="redact")
     ap.add_argument("--cpu", action="store_true", help="never use the Apple GPU")
+    ap.add_argument("--open-app", action="store_true", help="open the menu bar app once the guard is listening")
     ap.add_argument("--ask", type=float, default=0, metavar="SECONDS", help="ask before redacting, and redact if there is no answer in this long")
     args = ap.parse_args(argv)
     paths.HOME.mkdir(parents=True, exist_ok=True)
     paths.PID.write_text(str(os.getpid()))
     try:
-        asyncio.run(serve(args.port, args.images, False if args.cpu else None, args.ask))
+        asyncio.run(serve(args.port, args.images, False if args.cpu else None, args.ask, args.open_app))
     finally:
         paths.PID.unlink(missing_ok=True)
 

@@ -64,6 +64,51 @@ final class Store: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     @Published var revealed: [Int: String] = [:]
     @Published var open: Int? = nil
     @Published var asks: [Ask] = []              // questions from the guard, oldest first
+    @Published var globalOn = false              // every Claude Code session is guarded (redactd global on)
+    @Published var globalBusy = false
+    @Published var globalError = ""
+    var home: String { (path as NSString).deletingLastPathComponent }
+
+    func refreshGlobal() {
+        let on = FileManager.default.fileExists(atPath: home + "/global.json")
+        if on != globalOn { globalOn = on }
+    }
+
+    /// Turn global protection on or off by running `redactd global on|off`, the same as in a terminal.
+    func setGlobal(_ on: Bool, done: ((Bool) -> Void)? = nil) {
+        guard !globalBusy else { return }
+        globalBusy = true; globalError = ""
+        let home = self.home
+        DispatchQueue.global().async {
+            var message = "", ok = false
+            if let data = FileManager.default.contents(atPath: home + "/cli.json"),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let command = obj["command"] as? [String], let first = command.first {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: first)
+                p.arguments = Array(command.dropFirst()) + ["global", on ? "on" : "off"]
+                var env = ProcessInfo.processInfo.environment
+                for (k, v) in obj["env"] as? [String: String] ?? [:] { env[k] = v }
+                p.environment = env
+                let pipe = Pipe()
+                p.standardOutput = pipe; p.standardError = pipe
+                do {
+                    try p.run()
+                    let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    p.waitUntilExit()
+                    ok = p.terminationStatus == 0
+                    if !ok { message = out.split(separator: "\n").last.map(String.init) ?? "redactd global failed" }
+                } catch { message = error.localizedDescription }
+            } else {
+                message = "Run `redactd setup` again to use this switch."
+            }
+            DispatchQueue.main.async {
+                self.globalBusy = false; self.globalError = message
+                self.refreshGlobal()
+                done?(ok)
+            }
+        }
+    }
     private var handle: FileHandle?
     private var burst: [Event] = []   // redactions that arrived together get one notice
     private let path: String
@@ -78,6 +123,8 @@ final class Store: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
             path = NSHomeDirectory() + "/Library/Application Support/redactd/ui.sock"
         }
         super.init()
+        refreshGlobal()
+        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refreshGlobal() }
         if Bundle.main.bundleIdentifier != nil {
             let center = UNUserNotificationCenter.current()
             center.delegate = self
@@ -263,6 +310,23 @@ struct Row: View {
     }
 }
 
+/// An on/off switch drawn by hand, so it looks the same in the panel and in a picture of it.
+struct Switch: View {
+    let on: Bool
+    let busy: Bool
+    let action: () -> Void
+    var body: some View {
+        ZStack(alignment: on ? .trailing : .leading) {
+            Capsule().fill(on ? Color.green : Color.primary.opacity(0.2)).frame(width: 34, height: 20)
+            Circle().fill(Color.white).frame(width: 16, height: 16).padding(2).shadow(radius: 0.5)
+        }
+        .opacity(busy ? 0.5 : 1)
+        .contentShape(Rectangle()).onTapGesture(perform: action)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("Guard every Claude Code session").accessibilityValue(on ? "on" : "off")
+    }
+}
+
 /// A question from the guard: it is holding a request until the user chooses.
 struct Ask: Identifiable, Equatable {
     let id: Int
@@ -390,6 +454,20 @@ struct Panel: View {
                 Text(store.connected ? "guarding" : "not running").font(.system(size: 11)).foregroundStyle(.secondary)
             }.padding(.horizontal, 12).padding(.vertical, 10)
             Divider()
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Guard every Claude Code session").font(.system(size: 12))
+                    Text(store.globalBusy ? (store.globalOn ? "Turning off…" : "Turning on, loading the model…")
+                         : !store.globalError.isEmpty ? store.globalError
+                         : store.globalOn ? "On. The guard also starts when you log in."
+                         : "Off. Only agents started with redactd run are guarded.")
+                        .font(.system(size: 10)).foregroundStyle(store.globalError.isEmpty || store.globalBusy ? Color.secondary : Color.orange)
+                        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Switch(on: store.globalOn, busy: store.globalBusy) { store.setGlobal(!store.globalOn) }
+            }.padding(.horizontal, 12).padding(.vertical, 8)
+            Divider()
             if store.events.isEmpty {
                 Text(store.connected ? "Nothing redacted yet." : "Start it with `redactd run claude`.")
                     .font(.system(size: 12)).foregroundStyle(.secondary).padding(.vertical, 28)
@@ -446,6 +524,15 @@ enum Entry {
             }
             RunLoop.main.run(until: Date().addingTimeInterval(5))
             exit(1)
+        }
+        if let g = args.firstIndex(of: "--set-global"), g + 1 < args.count {   // what the switch does, from a terminal
+            let app = NSApplication.shared
+            let store = Store()
+            store.setGlobal(args[g + 1] == "on") { ok in
+                print(ok ? "global protection is \(store.globalOn ? "on" : "off")" : "failed: \(store.globalError)")
+                exit(ok ? 0 : 1)
+            }
+            app.run()
         }
         guard let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count else {
             RedactdBar.main()
