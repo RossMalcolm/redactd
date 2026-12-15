@@ -1,14 +1,17 @@
-"""Personal data in tool output, found by rule: card numbers, government ID numbers, bank account numbers,
-email addresses and phone numbers.
+"""Personal data in tool output. Found by rule: card numbers, government ID numbers, bank account numbers, email
+addresses and phone numbers. Found by a small model, when it is installed (redactd.guard.people): names, street
+addresses and dates of birth.
 
 Each kind has a setting:
   always  replace it without asking
   ask     ask first (when asking is on), as for a secret
-  bulk    leave it alone unless one tool output holds `bulk` or more different values of that kind, then ask once
   off     never look for it
 
+Secrets have the same setting (`secret`: always, ask or off), so one file holds every choice.
+
 A value is replaced by a placeholder such as [EMAIL_1]. The same value gets the same placeholder for as long as the
-guard runs, so the agent can still tell rows apart, join and count them without seeing the data.
+guard runs, so the agent can still tell rows apart, join and count them without seeing the data. When the model's reply
+uses a placeholder, the real value is put back on this machine (setting `restore`).
 
 Well-known test values (example.com addresses, published test card numbers, 555 phone numbers) are left alone, and so
 are your own git email address and anything on the `allow` list.
@@ -23,9 +26,15 @@ import subprocess
 from pathlib import Path
 
 KINDS = {"card": "card number", "id": "government ID number", "iban": "bank account number",
-         "email": "email address", "phone": "phone number"}
-MODES = ("always", "ask", "bulk", "off")
-DEFAULT = {"card": "always", "id": "always", "iban": "always", "email": "bulk", "phone": "bulk", "bulk": 5, "allow": []}
+         "email": "email address", "phone": "phone number", "name": "name", "address": "street address", "dob": "date of birth"}
+BY_MODEL = ("name", "address", "dob")
+MODES = ("always", "ask", "off")
+# Secrets have a setting too. They are found by the secrets model, not here.
+SECRET_MODES = MODES
+CONTROLS = {"secret": "secret", **KINDS}      # everything with a setting, in the order the app lists it
+DEFAULT = {"secret": "ask", "card": "always", "id": "always", "iban": "always", "email": "ask", "phone": "ask",
+           "name": "ask", "address": "ask", "dob": "ask", "allow": [],
+           "restore": True}   # put real values back into the model's reply on this machine (redactd.proxy.restore)
 
 
 def digits(s: str) -> str:
@@ -48,6 +57,8 @@ def normal(kind: str, value: str) -> str:
         return value.lower()
     if kind == "iban":
         return re.sub(r"\s", "", value).upper()
+    if kind in BY_MODEL:
+        return " ".join(value.casefold().split())
     return digits(value)
 
 
@@ -131,8 +142,9 @@ def is_phone(m: re.Match, text: str) -> bool:
     return m[3] != "555" and len(set(n)) > 3
 
 
-def find(text: str, kinds=KINDS) -> list[tuple[int, int, str]]:
-    """Every personal value in `text` as (start, end, kind), in order, with no two overlapping."""
+def find(text: str, kinds=KINDS, model=None) -> list[tuple[int, int, str]]:
+    """Every personal value in `text` as (start, end, kind), in order, with no two overlapping. `model` is the
+    personal-data tagger, text -> [(start, end, kind)]; where it and a rule overlap, the rule's answer is kept."""
     hits = []
     if "card" in kinds:
         hits += [(*m.span(), "card") for m in CARD.finditer(text) if is_card(m[0])]
@@ -145,6 +157,9 @@ def find(text: str, kinds=KINDS) -> list[tuple[int, int, str]]:
         hits += [(*m.span(), "email") for m in EMAIL.finditer(text) if is_email(m, text)]
     if "phone" in kinds:
         hits += [(*m.span(), "phone") for rule in (PHONE_INTL, PHONE_NA) for m in rule.finditer(text) if is_phone(m, text)]
+    if model and any(k in kinds for k in BY_MODEL):
+        hits += [(a, b, kind) for a, b, kind in model(text) if kind in kinds and kind in BY_MODEL
+                 and not any(a < y and b > x for x, y, _ in hits)]
     out = []
     for a, b, kind in sorted(hits, key=lambda h: (h[0], -h[1])):
         if not out or a >= out[-1][1]:
@@ -166,6 +181,7 @@ class Policy:
 
     def __init__(self, path: Path | None = None, own=(), settings: dict | None = None):
         self.path, self.own, self.stamp = path, [v.lower() for v in own], None
+        self.model = None     # the personal-data tagger, when it is installed (redactd.guard.people.load_people)
         self.settings = {**DEFAULT, **(settings or {})}
         self.load()
 
@@ -187,26 +203,36 @@ class Policy:
                 pass
 
     def save(self):
+        if not self.path:
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(self.settings, indent=2) + "\n")
         self.stamp = None
+
+    def modes(self) -> dict[str, str]:
+        """The setting of every kind, secrets included; a value that is not a valid setting reads as the default."""
+        self.load()
+        ok = lambda k: SECRET_MODES if k == "secret" else MODES
+        return {k: self.settings.get(k) if self.settings.get(k) in ok(k) else DEFAULT[k] for k in CONTROLS}
+
+    def set(self, kind: str, mode: str) -> bool:
+        """Change one kind's setting and save it. False when the kind or the setting is not one we know."""
+        if kind not in CONTROLS or mode not in (SECRET_MODES if kind == "secret" else MODES):
+            return False
+        self.load()
+        self.settings[kind] = mode
+        self.save()
+        return True
 
     def allowed(self, kind: str, value: str) -> bool:
         skip = {str(v).lower() for v in self.settings.get("allow") or []} | set(self.own)
         return value.lower() in skip or normal(kind, value) in skip
 
     def spans(self, text: str) -> list[tuple[int, int, str, str]]:
-        """(start, end, kind, mode) for each value found. mode is "always", "ask", or "few": a kind set to `bulk`
-        with fewer than `bulk` different values here, which is left alone unless it was already replaced once."""
-        self.load()
-        modes = {k: self.settings.get(k) if self.settings.get(k) in MODES else DEFAULT[k] for k in KINDS}
-        hits = [h for h in find(text, [k for k in KINDS if modes[k] != "off"]) if not self.allowed(h[2], text[h[0]:h[1]])]
-        try:
-            least = max(1, int(self.settings.get("bulk")))
-        except (TypeError, ValueError):
-            least = DEFAULT["bulk"]
-        many = {k for k in KINDS if len({normal(k, text[a:b]) for a, b, kind in hits if kind == k}) >= least}
-        return [(a, b, k, "always" if modes[k] == "always" else "ask" if modes[k] == "ask" or k in many else "few") for a, b, k in hits]
+        """(start, end, kind, mode) for each value found; mode is "always" or "ask"."""
+        modes = self.modes()
+        hits = [h for h in find(text, [k for k in KINDS if modes[k] != "off"], self.model) if not self.allowed(h[2], text[h[0]:h[1]])]
+        return [(a, b, k, modes[k]) for a, b, k in hits]
 
 
 class Labels:
@@ -214,12 +240,14 @@ class Labels:
 
     def __init__(self, keep: int = 20000):
         self.keep, self.names, self.counts = keep, {}, {}
+        self.values = {}      # placeholder -> the value as it was first written
 
     def __call__(self, kind: str, value: str) -> str:
         key = (kind, normal(kind, value))
         if key not in self.names:
             self.counts[kind] = self.counts.get(kind, 0) + 1
             self.names[key] = f"[{kind.upper()}_{self.counts[kind]}]"
+            self.values[self.names[key]] = value
             while len(self.names) > self.keep:
-                del self.names[next(iter(self.names))]
+                self.values.pop(self.names.pop(next(iter(self.names))), None)
         return self.names[key]

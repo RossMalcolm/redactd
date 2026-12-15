@@ -6,6 +6,7 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("REDACTD_HOME") or "~/Library/Application Support/redactd").expanduser()
 MODEL = HOME / "models" / "tagger-v4"
+PEOPLE = HOME / "models" / "pii-v1"           # optional: the tagger for names, addresses and birth dates
 ONNX = MODEL / "onnx" / "tagger-int8.onnx"
 CONF = HOME / "mitmproxy"                    # the proxy's own certificate authority, made on this machine
 CA = CONF / "mitmproxy-ca-cert.pem"

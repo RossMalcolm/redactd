@@ -31,7 +31,7 @@ def find_key(text, command=None):
 
 def redactor(settings=None, guard=lambda text, command=None: []):
     r = Redactor(guard=guard)
-    r.pii = pii.Policy(settings=settings)
+    r.pii = pii.Policy(settings={"restore": False, **(settings or {})})
     return r
 
 
@@ -63,10 +63,11 @@ class Rules(unittest.TestCase):
 
 
 class Settings(unittest.TestCase):
-    def test_bulk_needs_enough_different_values(self):
-        p = pii.Policy()
-        self.assertEqual([m for *_, m in p.spans("a@x.io b@x.io a@x.io a@x.io a@x.io")], ["few"] * 5)
-        self.assertEqual({m for *_, m in p.spans(" ".join(f"u{i}@x.io" for i in range(5)))}, {"ask"})
+    def test_each_value_carries_its_kinds_setting(self):
+        self.assertEqual([m for *_, m in pii.Policy().spans("a@x.io b@x.io")], ["ask", "ask"])
+        self.assertEqual([m for *_, m in pii.Policy(settings={"email": "always"}).spans("a@x.io")], ["always"])
+        # a settings file from before the 5-or-more setting was removed: "bulk" reads as the default
+        self.assertEqual([m for *_, m in pii.Policy(settings={"email": "bulk", "bulk": 5}).spans("a@x.io")], ["ask"])
 
     def test_off_allow_and_own_address(self):
         self.assertEqual(pii.Policy(settings={"card": "off"}).spans(CARD), [])
@@ -103,10 +104,11 @@ class InRequests(unittest.TestCase):
         self.assertEqual(sent(new), "key=[REDACTED] card=[CARD_1]")
         self.assertEqual(stats["pii"], 1)
 
-    def test_one_email_passes_and_a_list_is_replaced(self):
+    def test_one_email_is_replaced_and_so_is_a_list(self):
         r = redactor()
-        one = "author: jane@corp-mail.io"
-        self.assertEqual(sent(r.body(body(one))[0]), one)
+        self.assertEqual(sent(r.body(body("author: jane@corp-mail.io"))[0]), "author: [EMAIL_1]")
+        self.assertEqual(sent(redactor(settings={"email": "off"}).body(body("author: jane@corp-mail.io"))[0]), "author: jane@corp-mail.io")
+        r = redactor()
         rows = "\n".join(f"user{i}@corp-mail.io,row {i}" for i in range(6))
         out = sent(r.body(body(rows))[0])
         self.assertNotIn("@", out)
@@ -125,6 +127,13 @@ class InRequests(unittest.TestCase):
         self.assertEqual(len(asked[0]), 6)
         r.body(body(f"{rows} and again"))
         self.assertEqual(len(asked), 1)     # allowed values are not asked about twice
+
+    def test_a_note_tells_the_model_it_can_use_placeholders(self):
+        from redactd.proxy.redact import NOTE
+        out = sent(redactor(settings={"restore": True}).body(body(f"card {CARD} here"))[0])
+        self.assertEqual(out, "card [CARD_1] here" + NOTE)
+        plain = "nothing personal in this output"
+        self.assertEqual(sent(redactor(settings={"restore": True}).body(body(plain))[0]), plain)
 
     def test_always_kinds_are_not_asked_about(self):
         r = redactor()

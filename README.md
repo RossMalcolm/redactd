@@ -169,26 +169,75 @@ count, join and tell rows apart:
 | Kind | Default | What that means |
 | --- | --- | --- |
 | `card`, `id`, `iban` | `always` | replaced without asking |
-| `email`, `phone` | `bulk` | left alone, unless one tool output holds 5 or more different ones; then it asks once for all of them |
+| `email`, `phone`, `name`, `address`, `dob` | `ask` | asks first, once for everything found in one tool output; no answer means replace |
 
-An agent needs the odd email address to do its work (a commit author, a contact in a config file), so one or two pass.
-A customer export does not. Once a value has been replaced, it is replaced wherever it shows up next.
+An agent needs the odd email address to do its work (a commit author, a contact in a config file). Answer Send as is
+and that value is not asked about again; set a kind to `off` to stop being asked about it at all. Once a value has been
+replaced, it is replaced wherever it shows up next.
 
-<img src="docs/pii-ask.png" width="420" alt="redactd asking whether to send 6 email addresses and 6 phone numbers from a customer export (made-up values)"> <img src="docs/pii-menu-bar.png" width="380" alt="The menu bar panel listing each replaced value with its kind and placeholder (made-up values)">
+<img src="docs/pii-ask.png" width="420" alt="redactd asking whether to send 6 names, 6 email addresses and 1 secret, with each value listed (made-up values)"> <img src="docs/pii-menu-bar.png" width="380" alt="The menu bar panel listing each replaced value with its kind and placeholder (made-up values)">
 
 ```bash
 redactd pii                  # show the settings
-redactd pii email always     # a kind: card, id, iban, email, phone; a mode: always, ask, bulk, off
+redactd pii email always     # a kind: card, id, iban, email, phone, name, address, dob; a mode: always, ask, off
 redactd pii allow me@work.io # never replace this value
 redactd pii off              # leave all personal data alone
 ```
+
+The same choices are in the menu bar app under **What to redact**: for secrets and for each kind of personal data,
+pick Redact all, Ask, or Allow all. `redactd pii secret always|ask|off`
+does the same for secrets from a terminal. A change applies to new tool output; output the guard has already checked
+keeps its earlier result.
+
+<img src="docs/controls.png" width="380" alt="The menu bar panel with one row per kind and the choices Redact all, Ask and Allow all">
 
 Card, ID and bank account numbers must pass their check digits, so an order number that merely looks like a card is
 left alone. Published test values are skipped: `example.com` addresses, test card numbers, 555 phone numbers. Your own
 git email address is never replaced. A running guard picks up a changed setting on its next request.
 
-Names, street addresses and dates of birth are not found yet: they need the model, not rules. The agent also cannot
-use a real value it was not given, so it cannot email `[EMAIL_1]` for you.
+### Names, addresses and birth dates
+
+These cannot be found by rule, so a second small model looks for them. It is a separate model from the secrets tagger
+(started from its encoder, trained for 10 minutes on 12,000 made-up records plus 5,000 outputs with nothing personal
+in them), and the secrets tagger is unchanged. All three kinds default to `ask`.
+
+```
+1,Ada Pell,"12 Larkspur Lane, Apt 4, Boise, ID 83702",1987-04-12,pro
+1,[NAME_1],"[ADDRESS_1]",[DOB_1],pro
+```
+
+**The model is not published yet,** so `redactd setup` does not download it and these three kinds are not checked on a
+fresh install. To use a copy you have: `redactd setup --people-from DIR`. It needs PyTorch.
+
+How well it works, so far:
+
+| Checked on | Result |
+| --- | --- |
+| 1,500 made-up outputs with names and streets it never trained on | found 5,149 of 5,149 names, 2,395 of 2,395 addresses, 1,435 of 1,435 birth dates |
+| 1,500 more in four formats it never trained on | found all 5,574 names, 4,899 addresses and 4,516 birth dates |
+| 600 made-up outputs holding keys, hashes and logs | 0 marked |
+| 697 real outputs from ten open-source projects | marked something in 151; by eye most marks are real commit authors, and roughly one in five is a package, language or header name (Werkzeug, Deutsch, Etag) |
+
+The made-up test sets are easy and say little. The real-project row has not been labelled or counted properly, and no
+one has measured how many real names it misses. Treat this as a first version.
+
+### The agent can still use the values
+
+When the model's reply uses a placeholder, in a tool call or in its answer, redactd puts the real value back on your
+Mac before the reply reaches the agent. The tool runs on the real data, and the provider only ever saw the placeholder:
+
+```
+the model writes      Write(out.txt, "[EMAIL_3]")
+the agent runs        Write(out.txt, "cy.okoro@northwind-mail.io")
+sent back as history  Write(out.txt, "[EMAIL_3]")
+```
+
+The agent resends its own earlier messages on every turn, so redactd swaps the value for its placeholder again on the
+way out. Tool output with replaced values ends with a short note telling the model that it may use the placeholders;
+without it the model treats them as missing data. Turn this off with `redactd pii restore off`.
+
+What comes back from a tool can still reveal something about a value: `grep -c northwind out.txt` printing `1` tells
+the model the address contains "northwind". The model's reasoning is never changed, because providers sign it.
 
 ## See what was hidden
 
@@ -235,7 +284,8 @@ The app is built on your Mac by `redactd setup` and needs macOS 13 or newer. If 
 - **It can hide harmless text,** such as an unusual commit hash or a long random-looking identifier. In everyday output from ten open-source projects it changed 2.7% of tool outputs.
 - **Redaction blocks tasks that need the secret itself,** such as copying a credential from one file to another.
 - **Answers about what not to commit get less specific.** One blind model grader found guarded answers no worse overall (worse in 102 of 287 pairs, better in 107), but clearly worse in 12 of 36 pairs for a "what should not be committed" question, where the secret is the finding. A second grader has not finished.
-- **Personal data is found by rule and has not been evaluated.** The rules have unit tests and one end-to-end check with a made-up customer export. How often they miss a value or replace a harmless number in real projects is not measured. Names and addresses are not found.
+- **Personal data: evaluated once, and it fell short.** In [eval 14](https://github.com/nathanvonhatten/agent-EDSL-research/blob/main/docs/eval14-results.md) (version 0.5.0 with the 5-or-more default it had then) the name model found 44% of real contributor names in tool output from 20 open-source projects, and most single words it marked as names were not names. The rules found 39% of made-up phone numbers, 40% of government IDs and 77% of card numbers; names, addresses, birth dates, emails and bank account numbers in made-up records were found 96% to 100% of the time. In 60 guarded live runs, about 62% to 68% still sent at least one personal value. The settings have changed since (every kind now asks by default) and have not been evaluated again.
+- **Putting values back is only proven with Claude Code.** In eval 14 it kept task success within 4 points of no guard. Codex ran through the same guard, but never used a placeholder, so its path has unit tests only.
 - **It only looks at tool output.** Secrets you type into a prompt are not touched.
 - **Screenshots: text only.** QR codes and barcodes are not read. The screenshot test used one test site with little other text, so how often it paints over harmless text on real pages is not measured.
 - **It was tested with planted secrets,** not against someone deliberately encoding a secret to get past it.

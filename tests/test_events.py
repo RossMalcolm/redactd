@@ -129,7 +129,7 @@ class EventsTest(unittest.TestCase):
                 return mode, first, reply
         mode, first, reply = asyncio.run(run())
         self.assertEqual(mode, 0o600)
-        self.assertEqual([m["type"] for m in first], ["hello", "event", "ready"])
+        self.assertEqual([m["type"] for m in first], ["hello", "event", "settings", "ready"])
         self.assertNotIn(SECRET, json.dumps(first))
         self.assertEqual(reply[-1]["value"], SECRET)
 

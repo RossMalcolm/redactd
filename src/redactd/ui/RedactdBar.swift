@@ -24,6 +24,7 @@ struct Event: Identifiable, Equatable {
     var asked = ""        // the user's latest message
     var what = ""         // secret, or the kind of personal data: card number, email address ...
     var placeholder = ""  // what the agent was given in its place, e.g. [EMAIL_1]
+    var value = ""        // in a question only, and only for personal data: the value itself
 
     static func from(_ m: [String: Any], id: Int) -> Event {
         var e = Event(id: id, ts: m["ts"] as? Double ?? 0, kind: m["kind"] as? String ?? "text",
@@ -33,6 +34,7 @@ struct Event: Identifiable, Equatable {
         e.line = m["line"] as? Int ?? 0; e.lines = m["lines"] as? Int ?? 0
         e.sent = m["status"] as? String == "sent"
         e.what = m["what"] as? String ?? ""; e.placeholder = m["placeholder"] as? String ?? ""
+        e.value = m["value"] as? String ?? ""
         e.said = m["said"] as? String ?? ""; e.purpose = m["purpose"] as? String ?? ""; e.asked = m["asked"] as? String ?? ""
         return e
     }
@@ -74,7 +76,20 @@ final class Store: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     @Published var globalOn = false              // every Claude Code session is guarded (redactd global on)
     @Published var globalBusy = false
     @Published var globalError = ""
+    @Published var modes: [String: String] = [:] // each kind's setting: always, ask or off
+    @Published var kinds: [(key: String, name: String)] = []
+    @Published var asking = true                 // the guard was started with asking on
+    @Published var showSettings = false
     var home: String { (path as NSString).deletingLastPathComponent }
+
+    /// The order the kinds are listed in; the guard sends their names.
+    static let order = ["secret", "card", "id", "iban", "email", "phone", "name", "address", "dob"]
+
+    func setMode(_ kind: String, _ mode: String) {
+        modes[kind] = mode
+        send(["set": kind, "mode": mode])
+    }
+    func refreshSettings() { send(["settings": true]) }
 
     func refreshGlobal() {
         let on = FileManager.default.fileExists(atPath: home + "/global.json")
@@ -204,6 +219,12 @@ final class Store: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         case "ask_done":
             asks.removeAll { $0.id == m["ask"] as? Int }
             AskWindow.update(self)
+        case "hello":
+            asking = m["ask"] as? Bool ?? true
+        case "settings":
+            modes = m["modes"] as? [String: String] ?? [:]
+            let names = m["names"] as? [String: String] ?? [:]
+            kinds = Store.order.filter { names[$0] != nil }.map { (key: $0, name: names[$0]!) }
         case "cleared":
             events = []; revealed = [:]; unseen = 0
         default:
@@ -337,6 +358,72 @@ struct Switch: View {
     }
 }
 
+/// One kind's setting: a row of choices with the current one filled in.
+struct ModeRow: View {
+    let kind: String
+    let name: String
+    @ObservedObject var store: Store
+
+    private let choices = [(mode: "always", title: "Redact all"), (mode: "ask", title: "Ask"), (mode: "off", title: "Allow all")]
+
+    var body: some View {
+        let current = store.modes[kind] ?? ""
+        HStack(spacing: 6) {
+            Text(name.prefix(1).uppercased() + name.dropFirst()).font(.system(size: 11)).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
+            HStack(spacing: 0) {
+                ForEach(choices, id: \.mode) { c in
+                    let on = c.mode == current
+                    Text(c.title).font(.system(size: 10, weight: on ? .semibold : .regular))
+                        .lineLimit(1).fixedSize()
+                        .foregroundStyle(on ? Color.white : Color.primary)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(on ? (c.mode == "off" ? Color.orange : Color.accentColor) : Color.clear))
+                        .contentShape(Rectangle()).onTapGesture { store.setMode(kind, c.mode) }
+                        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+                        .accessibilityLabel("\(name): \(c.title)")
+                }
+            }
+            .padding(1).background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.07)))
+        }
+    }
+}
+
+/// Every kind's setting, folded away until asked for.
+struct SettingsView: View {
+    @ObservedObject var store: Store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("What to redact").font(.system(size: 12))
+                Spacer()
+                Image(systemName: store.showSettings ? "chevron.up" : "chevron.down").font(.system(size: 9)).foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { store.showSettings.toggle(); if store.showSettings { store.refreshSettings() } }
+            .accessibilityAddTraits(.isButton)
+            if store.showSettings {
+                if store.kinds.isEmpty {
+                    Text(store.connected ? "This guard is older than the app. Restart it to change settings here."
+                                         : "Settings show when the guard is running.")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                } else {
+                    ForEach(store.kinds, id: \.key) { k in ModeRow(kind: k.key, name: k.name, store: store) }
+                    Text(store.asking ? "No answer to a question means redact." : "Asking is off for this guard, so Ask redacts.")
+                        .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if store.modes["secret"] == "off" {
+                        Text("Secrets are being sent to the model provider as they are.")
+                            .font(.system(size: 10, weight: .medium)).foregroundStyle(.orange)
+                    }
+                    Text("Applies to new tool output. Output already checked keeps its earlier result.")
+                        .font(.system(size: 10)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }.padding(.horizontal, 12).padding(.vertical, 8)
+    }
+}
+
 /// A question from the guard: it is holding a request until the user chooses.
 struct Ask: Identifiable, Equatable {
     let id: Int
@@ -344,17 +431,36 @@ struct Ask: Identifiable, Equatable {
     let items: [Event]
 
     private static func name(_ e: Event) -> String { e.personal ? e.what : "secret" }
+    static func plural(_ k: String, _ n: Int) -> String {
+        n == 1 ? k : k == "date of birth" ? "dates of birth" : k + (k.hasSuffix("s") ? "es" : "s")
+    }
+
+    /// What was found, one group per kind and one row per different value.
+    var groups: [(kind: String, rows: [AskRow])] {
+        var order: [String] = [], rows: [String: [AskRow]] = [:]
+        for e in items {
+            let k = Ask.name(e)
+            if rows[k] == nil { order.append(k); rows[k] = [] }
+            if !e.value.isEmpty, let i = rows[k]!.firstIndex(where: { $0.text == e.value }) { rows[k]![i].times += 1; continue }
+            rows[k]!.append(AskRow(id: e.id, text: e.value.isEmpty ? "starts \(e.preview) · \(e.length) characters" : e.value,
+                                   detail: e.value.isEmpty ? e.context : "", times: 1))
+        }
+        return order.map { (kind: $0, rows: rows[$0]!) }
+    }
+
+    /// The commands or files the values came from, each once.
+    var sources: [String] {
+        var seen = Set<String>()
+        return items.map { $0.title + ($0.path.isEmpty || !$0.command.isEmpty ? "" : "  " + $0.place) }.filter { seen.insert($0).inserted }
+    }
 
     /// "Send this secret to the model?", "Send 6 email addresses and 6 phone numbers to the model?"
     var question: String {
-        var kinds: [String] = [], counts: [String: Int] = [:]
-        for e in items {
-            let k = Ask.name(e)
-            if counts[k] == nil { kinds.append(k) }
-            counts[k, default: 0] += 1
-        }
+        let found = groups   // different values, so the headline agrees with the list under it
+        let kinds = found.map { $0.kind }
+        let counts = Dictionary(uniqueKeysWithValues: found.map { ($0.kind, $0.rows.count) })
         if items.count == 1, let k = kinds.first { return "Send this \(k) to the model?" }
-        let parts = kinds.map { k in counts[k]! == 1 ? "1 \(k)" : "\(counts[k]!) \(k)\(k.hasSuffix("s") ? "es" : "s")" }
+        let parts = kinds.map { k in "\(counts[k]!) \(Ask.plural(k, counts[k]!))" }
         let list = parts.count > 1 ? parts.dropLast().joined(separator: ", ") + " and " + parts.last! : parts[0]
         return "Send \(list) to the model?"
     }
@@ -365,6 +471,13 @@ struct Ask: Identifiable, Equatable {
         let firsts = items.filter { seen.insert(Ask.name($0)).inserted }
         return firsts + items.filter { e in !firsts.contains { $0.id == e.id } }
     }
+}
+
+struct AskRow: Identifiable {
+    let id: Int
+    let text: String     // the value, or for a secret how it starts and how long it is
+    let detail: String   // for a secret: the line it was on, with the secret blocked out
+    var times: Int
 }
 
 struct PillButton: View {
@@ -384,6 +497,7 @@ struct PillButton: View {
 /// The question itself: what the agent is doing, where the secret is, and the two choices.
 struct AskView: View {
     @ObservedObject var store: Store
+    var still = false   // for a picture: no scrolling
 
     private func label(_ name: String, _ text: String, mono: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -410,25 +524,41 @@ struct AskView: View {
                 if !first.said.isEmpty || !first.purpose.isEmpty {
                     label("The agent says", first.said.isEmpty ? first.purpose : first.said)
                 }
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(ask.shown.prefix(4)) { e in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(e.title).font(.system(size: 12, weight: .medium, design: e.command.isEmpty ? .default : .monospaced))
-                                .lineLimit(2).truncationMode(.middle)
-                            Text(e.context).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).lineLimit(2)
-                            if !e.place.isEmpty {
-                                Text(e.place).font(.system(size: 10)).foregroundStyle(.tertiary).lineLimit(2).truncationMode(.head)
+                let sources = ask.sources
+                label("From", sources.prefix(2).joined(separator: "\n") + (sources.count > 2 ? "\nand \(sources.count - 2) more" : ""), mono: true)
+                let groups = ask.groups
+                let count = groups.reduce(0) { $0 + $1.rows.count }
+                let list = VStack(alignment: .leading, spacing: 10) {
+                    ForEach(groups, id: \.kind) { g in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(g.rows.count) \(Ask.plural(g.kind, g.rows.count))".uppercased())
+                                .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                            ForEach(still ? Array(g.rows.prefix(12)) : g.rows) { r in
+                                VStack(alignment: .leading, spacing: 1) {
+                                    HStack(spacing: 6) {
+                                        Text(r.text).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                                        Spacer(minLength: 4)
+                                        if r.times > 1 { Text("×\(r.times)").font(.system(size: 10)).foregroundStyle(.tertiary) }
+                                    }
+                                    if !r.detail.isEmpty {
+                                        Text(r.detail).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).lineLimit(2)
+                                    }
+                                }
                             }
-                            Text((e.personal ? e.what + " · " : "") + "starts \(e.preview) · \(e.length) characters" + (e.purpose.isEmpty ? "" : " · " + e.purpose))
-                                .font(.system(size: 10)).foregroundStyle(.tertiary).lineLimit(2)
+                            if still && g.rows.count > 12 {
+                                Text("and \(g.rows.count - 12) more").font(.system(size: 10)).foregroundStyle(.tertiary)
+                            }
                         }
                     }
-                    if ask.items.count > 4 {
-                        Text("and \(ask.items.count - 4) more").font(.system(size: 11)).foregroundStyle(.secondary)
-                    }
+                }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                // Short lists are laid out directly; long ones scroll at a fixed height.
+                Group {
+                    if still || count <= 10 { list } else { ScrollView { list }.frame(height: 260) }
                 }
-                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
+                if count > 10 && !still {
+                    Text("\(count) values · scroll to see them all").font(.system(size: 10)).foregroundStyle(.tertiary)
+                }
                 HStack(spacing: 8) {
                     if store.asks.count > 1 {
                         Text("\(store.asks.count - 1) more waiting").font(.system(size: 10)).foregroundStyle(.tertiary)
@@ -500,6 +630,8 @@ struct Panel: View {
                 Spacer()
                 Switch(on: store.globalOn, busy: store.globalBusy) { store.setGlobal(!store.globalOn) }
             }.padding(.horizontal, 12).padding(.vertical, 8)
+            Divider()
+            SettingsView(store: store)
             Divider()
             if store.events.isEmpty {
                 Text(store.connected ? "Nothing redacted yet." : "Start it with `redactd run claude`.")
@@ -574,6 +706,7 @@ enum Entry {
         let app = NSApplication.shared
         let store = Store()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if args.contains("--settings") { store.showSettings = true }
             if args.contains("--reveal"), let first = store.events.first {
                 store.open = first.id
                 store.reveal(first.id)
@@ -581,7 +714,7 @@ enum Entry {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 let scheme: ColorScheme = args.contains("--dark") ? .dark : .light
                 let view = args.contains("--question")
-                    ? AnyView(AskView(store: store).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, scheme))
+                    ? AnyView(AskView(store: store, still: true).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, scheme))
                     : AnyView(Panel(store: store, still: true).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, scheme))
                 let renderer = ImageRenderer(content: view)
                 renderer.scale = 2

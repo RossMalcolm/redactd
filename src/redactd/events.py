@@ -43,6 +43,7 @@ class Events:
         self.apps: set[asyncio.Queue] = set()      # listeners that can show a question (the menu bar app)
         self.pending: dict[int, dict] = {}         # questions waiting for an answer
         self.next_ask = 1
+        self.policy = None                         # a redactd.pii.Policy: the per-kind settings the app can show and change
 
     # ---- called by the redactor, from a worker thread
 
@@ -121,6 +122,12 @@ class Events:
                 q["answer"] = "allow" if allow is True else "redact"
                 q["done"].set()
 
+    def settings(self) -> dict:
+        """Each kind's setting, for the app: {"type": "settings", "modes": {"secret": "ask", "email": "ask", ...}}."""
+        from redactd.pii import CONTROLS
+        p = self.policy
+        return {"type": "settings", "modes": p.modes() if p else {}, "names": CONTROLS}
+
     def _send(self, message: dict, apps_only: bool = False):
         for q in list(self.apps if apps_only else self.listeners):
             q.put_nowait(message)
@@ -149,6 +156,7 @@ class Events:
         send({"type": "hello", **hello})
         for e in self.recent():
             send({"type": "event", "backlog": True, **e})
+        send(self.settings())
         send({"type": "ready"})
         self.listeners.add(q)
 
@@ -174,6 +182,13 @@ class Events:
                         send(message)
                 elif "answer" in ask:
                     self.answer(ask["answer"], ask.get("allow"))
+                elif "set" in ask:            # {"set": "email", "mode": "always"}; every open client hears the result
+                    if self.policy and self.policy.set(str(ask["set"]), str(ask.get("mode"))):
+                        self._send(self.settings())
+                    else:
+                        send(self.settings())
+                elif ask.get("settings"):     # the file may have been changed with `redactd pii`
+                    send(self.settings())
                 elif ask.get("clear"):
                     self.clear()
                     send({"type": "cleared"})

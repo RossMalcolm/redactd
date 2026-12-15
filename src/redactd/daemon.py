@@ -21,7 +21,7 @@ from redactd import __version__, paths
 from redactd.events import Events
 from redactd.proxy.redact import Redactor
 
-COUNTED = ("strings", "redacted", "pii", "images", "images_redacted", "images_withheld")
+COUNTED = ("strings", "redacted", "pii", "restored", "images", "images_redacted", "images_withheld")
 
 
 class Stats:
@@ -39,6 +39,11 @@ class Stats:
             for k in COUNTED:
                 self.data[k] += stats.get(k) or 0
         self.write()
+
+    def bump(self, key: str, n: int):
+        if n:
+            self.data[key] = self.data.get(key, 0) + n
+            self.write()
 
     def write(self):
         tmp = paths.STATS.with_suffix(".tmp")
@@ -74,10 +79,58 @@ class Guard:
             return
         if new is not body:
             flow.request.set_content(new)
+        if self.redactor.restorer():      # the reply will be rewritten as it streams, so it must not arrive compressed
+            flow.request.headers["accept-encoding"] = "identity"
+
+    def responseheaders(self, flow):
+        """Stream the provider's reply instead of holding it until it is complete, and put real values back as it passes."""
+        if not self.guarded(flow.request.pretty_host) or not flow.response.headers.get("content-type", "").startswith("text/event-stream"):
+            return
+        r = self.redactor.restorer()
+        if r is None or flow.response.headers.get("content-encoding", "identity").lower() != "identity":
+            flow.response.stream = flow.response.headers.get("content-encoding") is None or r is None
+            return                        # a compressed reply that needs values put back is handled whole, in response()
+        from redactd.proxy.restore import Stream
+        stream, done = Stream(r), [0]
+
+        def passing(chunk: bytes) -> bytes:
+            out = stream(chunk)
+            if r.count != done[0]:
+                self.stats.bump("restored", r.count - done[0])
+                done[0] = r.count
+            return out
+        flow.response.stream = passing
+
+    def response(self, flow):
+        if flow.response.stream or not self.guarded(flow.request.pretty_host):
+            return
+        r = self.redactor.restorer()
+        kind = flow.response.headers.get("content-type", "")
+        if r is None or not (kind.startswith("application/json") or kind.startswith("text/event-stream")):
+            return
+        body = flow.response.get_content(strict=False) or b""
+        if kind.startswith("application/json"):
+            new = r.reply(body)
+        else:
+            from redactd.proxy.restore import Stream
+            stream = Stream(r)
+            new = stream(body) + stream(b"")
+        if r.count:
+            flow.response.set_content(new)
+            self.stats.bump("restored", r.count)
 
     async def websocket_message(self, flow):
         message = flow.websocket.messages[-1]
-        if not (message.from_client and message.is_text and self.guarded(flow.request.pretty_host)):
+        if not (message.is_text and self.guarded(flow.request.pretty_host)):
+            return
+        if not message.from_client:       # the reply: put real values back
+            r = self.redactor.restorer()
+            if r is not None:
+                from redactd.proxy.restore import Events as Reply
+                reply = flow.metadata.setdefault("redactd_reply", Reply(r))
+                before = reply.r.count
+                message.content = reply.message(message.text).encode()
+                self.stats.bump("restored", reply.r.count - before)
             return
         try:
             new = await asyncio.to_thread(self.redact, message.content)
@@ -99,7 +152,9 @@ async def serve(port: int, images: str, gpu: bool | None, ask: float = 0, open_a
     redactor.image_mode = images
     redactor.events = events = Events()
     from redactd import pii
-    redactor.pii = pii.Policy(paths.PII, own=pii.own_identity())
+    redactor.pii = events.policy = pii.Policy(paths.PII, own=pii.own_identity())
+    from redactd.guard.people import load_people
+    redactor.pii.model = load_people(paths.PEOPLE, gpu=gpu, say=lambda m: print(m, flush=True))
     if ask:   # hold the request and let the user choose; no app open or no answer in `ask` seconds means redact
         redactor.ask = lambda items: events.ask(items, ask)
     master = DumpMaster(Options(), with_termlog=False, with_dumper=False)
@@ -107,7 +162,13 @@ async def serve(port: int, images: str, gpu: bool | None, ask: float = 0, open_a
         listen_host="127.0.0.1", listen_port=port, confdir=str(paths.CONF),
         # only these hosts are decrypted; everything else is passed through as it is
         allow_hosts=[rf"(^|\.){re.escape(h)}(:\d+)?$" for h in paths.HOSTS])
-    master.addons.add(Guard(redactor, Stats(port, images, getattr(guard, "long_output", "CPU"), bool(ask))))
+    if os.environ.get("REDACTD_UPSTREAM"):     # send everything on through another proxy (a company proxy, or a capture proxy in tests)
+        master.options.update(mode=[f"upstream:{os.environ['REDACTD_UPSTREAM']}"],
+                              **({"ssl_verify_upstream_trusted_ca": os.environ["REDACTD_UPSTREAM_CA"]} if os.environ.get("REDACTD_UPSTREAM_CA") else {}))
+    stats = Stats(port, images, getattr(guard, "long_output", "CPU"), bool(ask))
+    stats.data["people"] = getattr(redactor.pii.model, "device", None)     # where names and addresses are checked, if at all
+    stats.write()
+    master.addons.add(Guard(redactor, stats))
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, master.shutdown)

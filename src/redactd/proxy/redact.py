@@ -24,6 +24,11 @@ import urllib.request
 MASK = "[REDACTED]"
 WITHHELD = "[guard unavailable: tool output withheld]"
 MIN_LEN = 8
+# Added to a tool output whose personal data was replaced, when values are put back in replies. Without it the model
+# rightly refuses to act on a placeholder it takes for missing data.
+NOTE = ("\n\n[redactd: personal data above was replaced by placeholders such as [EMAIL_1] before it was sent to you. "
+        "Each placeholder stands for one real value. To use a value in a tool call or in your answer, write its placeholder "
+        "exactly as shown: the real value is put in its place on the user's machine before the tool runs.]")
 
 
 def apply(text: str, spans) -> str:
@@ -240,19 +245,63 @@ class Redactor:
         self.pii = None         # a redactd.pii.Policy; None leaves personal data alone
         from redactd.pii import Labels
         self.labels = Labels()  # personal value -> its placeholder, the same one for the whole run
+        self.restored = Recent(5000)     # values put back into a reply (redactd.proxy.restore) -> their placeholder
+
+    def restorer(self):
+        """A Restorer for one reply, or None when there is nothing to put back or the setting is off."""
+        if not (self.pii and self.labels.values and self.pii.settings.get("restore", True)):
+            return None
+        from redactd.proxy.restore import Restorer
+        return Restorer(self.labels.values.get, self.restored)
+
+    def hide_again(self, body) -> int:
+        """The agent sends the model's own earlier messages back as history, now holding the values that were put
+        back for it. Swap those for their placeholders again, so the provider gets what the model first wrote."""
+        if not self.restored or not isinstance(body, dict):
+            return 0
+        pairs = sorted(self.restored.items(), key=lambda p: -len(p[0]))
+        count = 0
+
+        def hide(text: str, encoded: bool) -> str:
+            nonlocal count
+            for value, label in pairs:
+                for v in {value, json.dumps(value, ensure_ascii=False)[1:-1], json.dumps(value)[1:-1]} if encoded else {value}:
+                    if v in text:
+                        count += text.count(v)
+                        text = text.replace(v, label)
+            return text
+
+        def walk(obj, key=None):
+            if isinstance(obj, str):
+                return hide(obj, key == "arguments")
+            if isinstance(obj, list):
+                return [walk(v, key) for v in obj]
+            if isinstance(obj, dict) and obj.get("type") not in ("thinking", "redacted_thinking", "reasoning", "image"):
+                return {k: v if k in ("signature", "encrypted_content", "id", "call_id", "type") else walk(v, k) for k, v in obj.items()}
+            return obj
+
+        turns = body.get("messages") if isinstance(body.get("messages"), list) else body.get("input")
+        for i, turn in enumerate(turns if isinstance(turns, list) else []):
+            if isinstance(turn, dict) and (turn.get("role") == "assistant" or turn.get("type") in ("function_call", "custom_tool_call")):
+                turns[i] = walk(turn)
+        return count
 
     def _pii(self, text: str, taken=()) -> list[list]:
         """Personal values to act on in `text` as [start, end, kind, mode], leaving out any that overlap `taken`."""
         if not self.pii:
             return []
-        return [[a, b, kind, "always" if mode == "few" else mode] for a, b, kind, mode in self.pii.spans(text)
-                if (mode != "few" or text[a:b].strip() in self.known) and not any(a < y and b > x for x, y, *_ in taken)]
+        return [[a, b, kind, mode] for a, b, kind, mode in self.pii.spans(text) if not any(a < y and b > x for x, y, *_ in taken)]
 
     def _mask(self, kind: str, value: str) -> str:
         return MASK if kind == "secret" else self.labels(kind, value)
 
+    def secret_mode(self) -> str:
+        """always, ask or off: the user's setting for secrets. ask is the default, and means redact when asking is off."""
+        return self.pii.modes()["secret"] if self.pii else "ask"
+
     def _image_spans(self, texts: list[str]) -> list[list]:
-        return [list(spans) + [s[:2] for s in self._pii(t, spans)] for t, spans in zip(texts, self._guard(texts, [None] * len(texts)))]
+        off = self.secret_mode() == "off"
+        return [([] if off else list(spans)) + [s[:2] for s in self._pii(t, spans)] for t, spans in zip(texts, self._guard(texts, [None] * len(texts)))]
 
     def _images(self, slots, mode: str, body=None) -> dict:
         """GUARD_IMAGES=redact or redact_thorough: paint over secrets in screenshots; withhold one that cannot be checked."""
@@ -312,6 +361,7 @@ class Redactor:
             from redactd.events import context, preview
             asked = [{"command": (cmd or "")[:300], **src.get(call.get(h), {}), **why.get(call.get(h), {}),
                       "where": context(s, a, b)[:400], "preview": preview(s[a:b]), "length": b - a, "what": KINDS.get(kind, "secret"),
+                      **({} if kind == "secret" else {"value": s[a:b][:200]}),   # shown in the question, so the user can see what they are sending
                       "line": s.count("\n", 0, a) + 1, "lines": s.count("\n") + 1}
                      for s, spans, cmd, h in fresh for a, b, kind, _ in spans]
             answer = self.ask(asked)
@@ -329,9 +379,10 @@ class Redactor:
             body = json.loads(raw)
         except ValueError:
             return raw, None
+        hidden = self.hide_again(body)
         slots = list(tool_outputs(body))
         if not slots:
-            return raw, None
+            return (json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode() if hidden else raw), None
         t0 = time.perf_counter()
         # GUARD_IMAGES=withhold drops screenshots; the default sends them unchanged and unchecked.
         image_mode = self.image_mode or os.environ.get("GUARD_IMAGES", "pass")
@@ -346,10 +397,11 @@ class Redactor:
             try:
                 replacements, found, pii = {}, [], 0
                 spans_for = self._guard([s for _, (s, _) in new], [cmd for _, (_, cmd) in new])
+                secrets = self.secret_mode()
                 for (h, (s, cmd)), spans in zip(new, spans_for, strict=True):
                     if any(type(a) is not int or type(b) is not int or not 0 <= a < b <= len(s) for a, b in spans):
                         raise ValueError("invalid guard span")
-                    spans = [[a, b, "secret", "ask"] for a, b in spans]
+                    spans = [] if secrets == "off" else [[a, b, "secret", secrets] for a, b in spans]
                     spans = [sp for sp in spans + self._pii(s, spans) if s[sp[0]:sp[1]].strip() not in self.allowed]
                     if spans:
                         found.append((s, spans, cmd, h))
@@ -359,6 +411,8 @@ class Redactor:
                 for s, spans, cmd, h in found:
                     keep = [sp for sp in spans if not (h in sent and sp[3] == "ask")]   # "always" kinds are replaced whatever the answer
                     replacements[h] = apply(s, [[a, b, self._mask(kind, s[a:b])] for a, b, kind, _ in keep])
+                    if self.pii and self.pii.settings.get("restore", True) and any(kind != "secret" for _, _, kind, _ in keep):
+                        replacements[h] += NOTE
                     pii += sum(kind != "secret" for _, _, kind, _ in keep)
                     for sp in spans:
                         (self.known if sp in keep else self.allowed)[s[sp[0]:sp[1]].strip()] = True
@@ -375,6 +429,6 @@ class Redactor:
         withheld += images.get("images_withheld", 0)
         stats = {"ts": time.time(), "strings": len(items), "new": len(new), "redacted": redacted, "pii": pii if new and status == "ok" else 0,
                  "status": status, "ms": round(1000 * (time.perf_counter() - t0), 2), **images, "images_withheld": withheld}
-        if not redacted and not withheld and not images.get("images_redacted"):
+        if not redacted and not withheld and not images.get("images_redacted") and not hidden:
             return raw, stats
         return json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode(), stats
