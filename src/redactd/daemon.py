@@ -56,6 +56,7 @@ class Guard:
 
     def __init__(self, redactor: Redactor, stats: Stats, hosts=paths.HOSTS):
         self.redactor, self.stats, self.hosts, self.lock = redactor, stats, hosts, threading.Lock()
+        redactor.lock = self.lock      # the redactor lets go of it while a question waits, so other requests go on
 
     def guarded(self, host: str) -> bool:
         return any(host == h or host.endswith("." + h) for h in self.hosts)
@@ -155,6 +156,7 @@ async def serve(port: int, images: str, gpu: bool | None, ask: float = 0, open_a
     redactor.pii = events.policy = pii.Policy(paths.PII, own=pii.own_identity())
     if ask:   # hold the request and let the user choose; no app open or no answer in `ask` seconds means redact
         redactor.ask = lambda items: events.ask(items, ask)
+        redactor.hold = ask + 5
     master = DumpMaster(Options(), with_termlog=False, with_dumper=False)
     master.options.update(
         listen_host="127.0.0.1", listen_port=port, confdir=str(paths.CONF),

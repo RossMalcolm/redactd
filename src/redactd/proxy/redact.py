@@ -18,6 +18,7 @@ import hashlib
 import os
 import json
 import re
+import threading
 import time
 import urllib.request
 
@@ -63,6 +64,26 @@ def tool_outputs(body):
             for v in obj:
                 yield from walk(v)
     yield from walk(body)
+
+
+def latest(body) -> set[int]:
+    """The tool outputs the agent has just produced, as id()s of their containers: those in the last message
+    (Messages API), or at the end of `input` after the last item that is not a tool output (Responses API).
+    Anything earlier is history the provider was already sent, or would have been before a restart."""
+    out: set[int] = set()
+    if not isinstance(body, dict):
+        return out
+    messages = body.get("messages")
+    if isinstance(messages, list) and messages:
+        out |= {id(c) for c, _ in tool_outputs(messages[-1])}
+    items = body.get("input")
+    if isinstance(items, list):
+        for item in reversed(items):
+            found = [id(c) for c, _ in tool_outputs(item)]
+            if not found:
+                break
+            out |= set(found)
+    return out
 
 
 def commands(body) -> dict[str, str]:
@@ -246,6 +267,19 @@ class Redactor:
         from redactd.pii import Labels
         self.labels = Labels()  # personal value -> its placeholder, the same one for the whole run
         self.restored = Recent(5000)     # values put back into a reply (redactd.proxy.restore) -> their placeholder
+        self.lock = None        # held by the caller around body(); let go of while a question waits for its answer
+        self.asking: dict[str, threading.Event] = {}   # tool output a question is open about -> set when it is answered
+        self.hold = 60          # the longest another request waits for that answer
+
+    def _unlocked(self, fn):
+        """Run `fn` without the caller's lock, so a question that waits for the user does not hold up other requests."""
+        if self.lock is None or not self.lock.locked():
+            return fn()
+        self.lock.release()
+        try:
+            return fn()
+        finally:
+            self.lock.acquire()
 
     def restorer(self):
         """A Restorer for one reply, or None when there is nothing to put back or the setting is off."""
@@ -364,7 +398,7 @@ class Redactor:
                       **({} if kind == "secret" else {"value": s[a:b][:200]}),   # shown in the question, so the user can see what they are sending
                       "line": s.count("\n", 0, a) + 1, "lines": s.count("\n") + 1}
                      for s, spans, cmd, h in fresh for a, b, kind, _ in spans]
-            answer = self.ask(asked)
+            answer = self._unlocked(lambda: self.ask(asked))
         sent = {h for _, _, _, h in fresh} if answer == "allow" else set()
         if self.events:
             for s, spans, cmd, h in found:
@@ -391,8 +425,17 @@ class Redactor:
         items = [(c, k, p, s, ran.get(c.get("tool_use_id") or c.get("call_id"))) for c, k in slots
                  for p, s in strings(c[k]) if len(s) >= MIN_LEN]
         key = lambda s, cmd: hashlib.sha256(json.dumps([s, cmd]).encode()).hexdigest()
+        # Another request is already asking about some of this output: wait for that answer, do not ask twice.
+        open_ = {key(s, cmd) for *_, s, cmd in items} & set(self.asking)
+        if open_:
+            waits = [self.asking[h] for h in open_]
+            self._unlocked(lambda: [e.wait(self.hold) for e in waits])
         new = list({key(s, cmd): (s, cmd) for *_, s, cmd in items if key(s, cmd) not in self.cache}.items())
-        status = "ok"
+        # Only output the agent has just produced is asked about. Older output is history: after a restart it is
+        # all unseen again, and asking about every value in a long conversation helps nobody. It is redacted.
+        late = latest(body)
+        current = {key(s, cmd) for c, _, _, s, cmd in items if id(c) in late}
+        status, held = "ok", None
         if new:
             try:
                 replacements, found, pii = {}, [], 0
@@ -403,11 +446,21 @@ class Redactor:
                         raise ValueError("invalid guard span")
                     spans = [] if secrets == "off" else [[a, b, "secret", secrets] for a, b in spans]
                     spans = [sp for sp in spans + self._pii(s, spans) if s[sp[0]:sp[1]].strip() not in self.allowed]
+                    if h not in current:
+                        spans = [[a, b, kind, "always"] for a, b, kind, _ in spans]
                     if spans:
                         found.append((s, spans, cmd, h))
                     else:
                         replacements[h] = s
-                sent = self._ask(body, items, key, found) if found else set()
+                done = threading.Event()
+                mine = [h for _, _, _, h in found]
+                self.asking.update({h: done for h in mine})
+                try:
+                    sent = self._ask(body, items, key, found) if found else set()
+                finally:
+                    for h in mine:
+                        self.asking.pop(h, None)
+                    held = done     # set below, once the answer is in the cache
                 for s, spans, cmd, h in found:
                     keep = [sp for sp in spans if not (h in sent and sp[3] == "ask")]   # "always" kinds are replaced whatever the answer
                     replacements[h] = apply(s, [[a, b, self._mask(kind, s[a:b])] for a, b, kind, _ in keep])
@@ -419,6 +472,9 @@ class Redactor:
                 self.cache.update(replacements)
             except Exception as e:  # fail closed, and do not cache the failure
                 status = f"guard_error: {type(e).__name__}"
+            finally:
+                if held is not None:
+                    held.set()
         redacted = 0
         for c, k, p, s, cmd in items:
             out = self.cache.get(key(s, cmd), WITHHELD)

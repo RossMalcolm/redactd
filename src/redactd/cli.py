@@ -195,7 +195,7 @@ def need_setup():
         raise SystemExit("redactd is not set up yet. Run:  redactd setup")
 
 
-ASK_SECONDS = 60   # how long a request is held for your answer before the secret is redacted
+ASK_SECONDS = 20   # how long a request is held for your answer before the secret is redacted
 
 
 def open_app():

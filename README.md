@@ -148,7 +148,8 @@ asked the agent, what the agent said it was doing, and the file or command and l
 
 - **Redact** replaces the value with `[REDACTED]`, as before.
 - **Send as is** sends the tool output unchanged. That value is then not asked about or redacted again until redactd stops.
-- **No answer in 60 seconds** redacts. So does having the menu bar app closed: without it there is nobody to ask.
+- **No answer in 20 seconds** redacts. So does having the menu bar app closed: without it there is nobody to ask.
+- **Only output the agent has just produced is asked about.** Anything found in older output, such as the whole conversation after the guard restarts, is redacted without a question. A question holds only the request it is about; other requests and sessions carry on.
 - A value you already redacted is redacted again without a second question. Secrets in screenshots are always painted over.
 
 The question does not take the keyboard, so a key you press while typing somewhere else cannot send a secret. To skip
@@ -175,7 +176,7 @@ An agent needs the odd email address to do its work (a commit author, a contact 
 and that value is not asked about again; set a kind to `off` to stop being asked about it at all. Once a value has been
 replaced, it is replaced wherever it shows up next.
 
-<img src="docs/pii-ask.png" width="420" alt="redactd asking whether to send 6 email addresses, 6 phone numbers and 1 secret, with each value listed (made-up values)"> <img src="docs/pii-menu-bar.png" width="380" alt="The menu bar panel listing each replaced value with its kind and placeholder (made-up values)">
+<img src="docs/pii-ask.png" width="420" alt="redactd asking, in a floating window under the menu bar, whether to send 5 email addresses and 5 phone numbers from a customer export, with each value listed (made-up values)"> <img src="docs/pii-menu-bar.png" width="380" alt="The menu bar panel listing each replaced value with its kind and placeholder (made-up values)">
 
 ```bash
 redactd pii                  # show the settings
