@@ -16,6 +16,7 @@ STATS = HOME / "stats.json"
 LOG = HOME / "redactd.log"
 SOCK = HOME / "ui.sock"                      # redaction events for the menu bar app; this user only
 APP = HOME / "Redactd.app"                   # the menu bar app, built on this machine
+PII = HOME / "pii.json"                      # which kinds of personal data to replace (redactd.pii)
 PORT = int(os.environ.get("REDACTD_PORT") or 8377)
 HOSTS = ("api.anthropic.com", "api.openai.com", "chatgpt.com")
 IMAGE_MODES = ("redact", "redact_thorough", "withhold", "pass")

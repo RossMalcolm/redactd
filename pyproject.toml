@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "redactd"
-version = "0.3.0"
+version = "0.4.0"
 description = "Keeps secrets out of what coding and browser agents send to their model provider. Runs on your Mac."
 readme = "README.md"
 license = "Apache-2.0"

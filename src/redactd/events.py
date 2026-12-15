@@ -16,6 +16,7 @@ from collections import deque
 from pathlib import Path
 
 KEEP = 200
+MANY = 20             # one tool output lists at most this many values; the rest are counted in one line
 CONTEXT = 70          # characters of the line shown on each side of a hidden value
 HIDDEN = "█" * 6  # stands in for the value in the context line
 
@@ -57,10 +58,16 @@ class Events:
         return e
 
     def text(self, text: str, spans, command: str | None, tool: str = "", path: str = "", cwd: str = "", status: str = "redacted"):
-        """`path` is the file the tool was asked for, `cwd` the folder the agent works in, `line` the line of the output."""
-        for a, b in spans:
-            self.add("text", text[a:b], context(text, a, b), command, tool=tool[:60], path=path[:500], cwd=cwd[:500], status=status,
+        """`path` is the file the tool was asked for, `cwd` the folder the agent works in, `line` the line of the output.
+
+        A span is [start, end] or [start, end, {what, status, placeholder}] with its own details.
+        """
+        source = {"tool": tool[:60], "path": path[:500], "cwd": cwd[:500]}
+        for a, b, *more in spans[:MANY]:
+            self.add("text", text[a:b], context(text, a, b), command, **source, **{"status": status, **(more[0] if more else {})},
                      line=text.count("\n", 0, a) + 1, lines=text.count("\n") + 1)
+        if len(spans) > MANY:
+            self.add("text", "", f"and {len(spans) - MANY} more in the same output", command, **source, status=status)
 
     def screenshot(self, lines: list[str], withheld: bool = False, tool: str = "", path: str = "", cwd: str = ""):
         """`lines` are the lines of text the screenshot reader found a secret on; each whole line was painted over."""

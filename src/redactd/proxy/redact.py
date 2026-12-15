@@ -7,6 +7,8 @@ cached, so the conversation history that clients resend on every turn costs noth
 redaction stays identical across turns. Fails closed: if the guard is unreachable the tool
 output is withheld.
 
+Personal data (redactd.pii) is found by rule in the same tool output and replaced by placeholders such as [EMAIL_1].
+
 Standard library only.
 """
 from __future__ import annotations
@@ -25,15 +27,16 @@ MIN_LEN = 8
 
 
 def apply(text: str, spans) -> str:
-    merged: list[list[int]] = []
-    for a, b in sorted(spans):
+    """spans: [start, end] or [start, end, replacement]."""
+    merged: list[list] = []
+    for a, b, *mask in sorted(spans, key=lambda s: (s[0], s[1])):
         if merged and a <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], b)
         else:
-            merged.append([a, b])
+            merged.append([a, b, mask[0] if mask else MASK])
     out, pos = [], 0
-    for a, b in merged:
-        out += [text[pos:a], MASK]
+    for a, b, mask in merged:
+        out += [text[pos:a], mask]
         pos = b
     return "".join(out + [text[pos:]])
 
@@ -234,12 +237,28 @@ class Redactor:
         self.events = None      # an Events object, told about each new redaction (redactd.events)
         self.ask = None         # ask(items) -> "allow" | "redact" | None; None (nobody answered) means redact
         self.allowed = Recent(500)       # values the user chose to send as they are; not asked about or redacted again
+        self.pii = None         # a redactd.pii.Policy; None leaves personal data alone
+        from redactd.pii import Labels
+        self.labels = Labels()  # personal value -> its placeholder, the same one for the whole run
+
+    def _pii(self, text: str, taken=()) -> list[list]:
+        """Personal values to act on in `text` as [start, end, kind, mode], leaving out any that overlap `taken`."""
+        if not self.pii:
+            return []
+        return [[a, b, kind, "always" if mode == "few" else mode] for a, b, kind, mode in self.pii.spans(text)
+                if (mode != "few" or text[a:b].strip() in self.known) and not any(a < y and b > x for x, y, *_ in taken)]
+
+    def _mask(self, kind: str, value: str) -> str:
+        return MASK if kind == "secret" else self.labels(kind, value)
+
+    def _image_spans(self, texts: list[str]) -> list[list]:
+        return [list(spans) + [s[:2] for s in self._pii(t, spans)] for t, spans in zip(texts, self._guard(texts, [None] * len(texts)))]
 
     def _images(self, slots, mode: str, body=None) -> dict:
         """GUARD_IMAGES=redact or redact_thorough: paint over secrets in screenshots; withhold one that cannot be checked."""
         from redactd.proxy.imageguard import ImageGuard
         if self.image_guard is None:
-            self.image_guard = ImageGuard(lambda texts: self._guard(texts, [None] * len(texts)), "thorough" if mode.endswith("thorough") else "cheap")
+            self.image_guard = ImageGuard(self._image_spans, "thorough" if mode.endswith("thorough") else "cheap")
         out = {"images": 0, "images_redacted": 0, "images_withheld": 0, "image_stats": []}
         where = None
         for c, k in slots:
@@ -285,19 +304,23 @@ class Redactor:
         src, why, call = sources(body), intents(body), {}
         for c, _, _, s, cmd in items:
             call.setdefault(key(s, cmd), c.get("tool_use_id") or c.get("call_id"))
-        fresh = [(s, spans, cmd, h) for s, spans, cmd, h in found if any(s[a:b].strip() not in self.known for a, b in spans)]
+        from redactd.pii import KINDS
+        new = lambda s, sp: sp[3] == "ask" and s[sp[0]:sp[1]].strip() not in self.known
+        fresh = [(s, [sp for sp in spans if new(s, sp)], cmd, h) for s, spans, cmd, h in found if any(new(s, sp) for sp in spans)]
         answer = None
         if self.ask and fresh:
             from redactd.events import context, preview
             asked = [{"command": (cmd or "")[:300], **src.get(call.get(h), {}), **why.get(call.get(h), {}),
-                      "where": context(s, a, b)[:400], "preview": preview(s[a:b]), "length": b - a,
+                      "where": context(s, a, b)[:400], "preview": preview(s[a:b]), "length": b - a, "what": KINDS.get(kind, "secret"),
                       "line": s.count("\n", 0, a) + 1, "lines": s.count("\n") + 1}
-                     for s, spans, cmd, h in fresh for a, b in spans]
+                     for s, spans, cmd, h in fresh for a, b, kind, _ in spans]
             answer = self.ask(asked)
         sent = {h for _, _, _, h in fresh} if answer == "allow" else set()
         if self.events:
             for s, spans, cmd, h in found:
-                self.events.text(s, spans, cmd, status="sent" if h in sent else "redacted", **src.get(call.get(h), {}))
+                self.events.text(s, [[a, b, {"what": KINDS.get(kind, "secret"), "status": "sent" if h in sent and mode == "ask" else "redacted",
+                                             **({} if kind == "secret" else {"placeholder": self.labels(kind, s[a:b])})}]
+                                     for a, b, kind, mode in spans], cmd, **src.get(call.get(h), {}))
         return sent
 
     def body(self, raw: bytes) -> tuple[bytes, dict | None]:
@@ -321,21 +344,24 @@ class Redactor:
         status = "ok"
         if new:
             try:
-                replacements, found = {}, []
+                replacements, found, pii = {}, [], 0
                 spans_for = self._guard([s for _, (s, _) in new], [cmd for _, (_, cmd) in new])
                 for (h, (s, cmd)), spans in zip(new, spans_for, strict=True):
                     if any(type(a) is not int or type(b) is not int or not 0 <= a < b <= len(s) for a, b in spans):
                         raise ValueError("invalid guard span")
-                    spans = [[a, b] for a, b in spans if s[a:b].strip() not in self.allowed]
+                    spans = [[a, b, "secret", "ask"] for a, b in spans]
+                    spans = [sp for sp in spans + self._pii(s, spans) if s[sp[0]:sp[1]].strip() not in self.allowed]
                     if spans:
                         found.append((s, spans, cmd, h))
                     else:
                         replacements[h] = s
                 sent = self._ask(body, items, key, found) if found else set()
                 for s, spans, cmd, h in found:
-                    replacements[h] = s if h in sent else apply(s, spans)
-                    for a, b in spans:
-                        (self.allowed if h in sent else self.known)[s[a:b].strip()] = True
+                    keep = [sp for sp in spans if not (h in sent and sp[3] == "ask")]   # "always" kinds are replaced whatever the answer
+                    replacements[h] = apply(s, [[a, b, self._mask(kind, s[a:b])] for a, b, kind, _ in keep])
+                    pii += sum(kind != "secret" for _, _, kind, _ in keep)
+                    for sp in spans:
+                        (self.known if sp in keep else self.allowed)[s[sp[0]:sp[1]].strip()] = True
                 self.cache.update(replacements)
             except Exception as e:  # fail closed, and do not cache the failure
                 status = f"guard_error: {type(e).__name__}"
@@ -347,7 +373,7 @@ class Redactor:
                 c[k] = put(c[k], p, out)
         images = self._images(slots, image_mode, body) if image_mode.startswith("redact") else {}
         withheld += images.get("images_withheld", 0)
-        stats = {"ts": time.time(), "strings": len(items), "new": len(new), "redacted": redacted,
+        stats = {"ts": time.time(), "strings": len(items), "new": len(new), "redacted": redacted, "pii": pii if new and status == "ok" else 0,
                  "status": status, "ms": round(1000 * (time.perf_counter() - t0), 2), **images, "images_withheld": withheld}
         if not redacted and not withheld and not images.get("images_redacted"):
             return raw, stats

@@ -22,6 +22,8 @@ struct Event: Identifiable, Equatable {
     var said = ""         // what the agent wrote just before the call
     var purpose = ""      // the call's own description
     var asked = ""        // the user's latest message
+    var what = ""         // secret, or the kind of personal data: card number, email address ...
+    var placeholder = ""  // what the agent was given in its place, e.g. [EMAIL_1]
 
     static func from(_ m: [String: Any], id: Int) -> Event {
         var e = Event(id: id, ts: m["ts"] as? Double ?? 0, kind: m["kind"] as? String ?? "text",
@@ -30,6 +32,7 @@ struct Event: Identifiable, Equatable {
         e.tool = m["tool"] as? String ?? ""; e.path = m["path"] as? String ?? ""; e.cwd = m["cwd"] as? String ?? ""
         e.line = m["line"] as? Int ?? 0; e.lines = m["lines"] as? Int ?? 0
         e.sent = m["status"] as? String == "sent"
+        e.what = m["what"] as? String ?? ""; e.placeholder = m["placeholder"] as? String ?? ""
         e.said = m["said"] as? String ?? ""; e.purpose = m["purpose"] as? String ?? ""; e.asked = m["asked"] as? String ?? ""
         return e
     }
@@ -55,6 +58,10 @@ struct Event: Identifiable, Equatable {
         if line > 0 { parts.append(lines > 1 ? "line \(line) of \(lines)" : "line \(line)") }
         return parts.joined(separator: " · ")
     }
+
+    var personal: Bool { !what.isEmpty && what != "secret" }
+    /// "email address → [EMAIL_1]" for personal data; empty for a secret.
+    var swap: String { personal ? what + (placeholder.isEmpty ? "" : " → " + placeholder) : "" }
 }
 
 final class Store: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
@@ -223,7 +230,7 @@ final class Store: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         let c = UNMutableNotificationContent()
         let source = e.command.isEmpty ? "a tool output" : "the output of \(e.command.prefix(80))"
         if batch.count > 1 {
-            c.title = "redactd hid \(batch.count) secrets"
+            c.title = batch.contains { $0.personal } ? "redactd hid \(batch.count) values" : "redactd hid \(batch.count) secrets"
             c.body = "Before they were sent to the model provider. Open the shield in the menu bar to see them."
         } else if e.kind == "screenshot" {
             c.title = "redactd painted over a secret"
@@ -232,7 +239,7 @@ final class Store: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
             c.title = "redactd withheld a screenshot"
             c.body = "It could not be checked, so it was not sent."
         } else {
-            c.title = "redactd hid a secret"
+            c.title = e.personal ? "redactd replaced \(["a", "e", "i", "o", "u"].contains(e.what.prefix(1)) ? "an" : "a") \(e.what)" : "redactd hid a secret"
             c.body = "In \(source), \(e.length) characters. Open the shield in the menu bar to see it."
         }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "redactd-\(e.id)-\(Int(e.ts))", content: c, trigger: nil))
@@ -277,6 +284,9 @@ struct Row: View {
             }
             Text(e.context).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
                 .lineLimit(isOpen ? 6 : 1).truncationMode(.tail)
+            if !e.swap.isEmpty {
+                Text(e.swap).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+            }
             if !e.place.isEmpty {
                 Text(e.place).font(.system(size: 10)).foregroundStyle(.tertiary)
                     .lineLimit(isOpen ? 4 : 1).truncationMode(.head).textSelection(.enabled)
@@ -332,6 +342,29 @@ struct Ask: Identifiable, Equatable {
     let id: Int
     let deadline: Double
     let items: [Event]
+
+    private static func name(_ e: Event) -> String { e.personal ? e.what : "secret" }
+
+    /// "Send this secret to the model?", "Send 6 email addresses and 6 phone numbers to the model?"
+    var question: String {
+        var kinds: [String] = [], counts: [String: Int] = [:]
+        for e in items {
+            let k = Ask.name(e)
+            if counts[k] == nil { kinds.append(k) }
+            counts[k, default: 0] += 1
+        }
+        if items.count == 1, let k = kinds.first { return "Send this \(k) to the model?" }
+        let parts = kinds.map { k in counts[k]! == 1 ? "1 \(k)" : "\(counts[k]!) \(k)\(k.hasSuffix("s") ? "es" : "s")" }
+        let list = parts.count > 1 ? parts.dropLast().joined(separator: ", ") + " and " + parts.last! : parts[0]
+        return "Send \(list) to the model?"
+    }
+
+    /// One of each kind first, so the few lines shown cover everything that was found.
+    var shown: [Event] {
+        var seen = Set<String>()
+        let firsts = items.filter { seen.insert(Ask.name($0)).inserted }
+        return firsts + items.filter { e in !firsts.contains { $0.id == e.id } }
+    }
 }
 
 struct PillButton: View {
@@ -365,7 +398,7 @@ struct AskView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 6) {
                     Image(systemName: "lock.shield")
-                    Text(ask.items.count == 1 ? "Send this secret to the model?" : "Send these \(ask.items.count) secrets to the model?")
+                    Text(ask.question).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                         .font(.system(size: 13, weight: .semibold))
                     Spacer()
                     TimelineView(.periodic(from: .now, by: 1)) { t in
@@ -378,7 +411,7 @@ struct AskView: View {
                     label("The agent says", first.said.isEmpty ? first.purpose : first.said)
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(ask.items.prefix(4)) { e in
+                    ForEach(ask.shown.prefix(4)) { e in
                         VStack(alignment: .leading, spacing: 3) {
                             Text(e.title).font(.system(size: 12, weight: .medium, design: e.command.isEmpty ? .default : .monospaced))
                                 .lineLimit(2).truncationMode(.middle)
@@ -386,7 +419,7 @@ struct AskView: View {
                             if !e.place.isEmpty {
                                 Text(e.place).font(.system(size: 10)).foregroundStyle(.tertiary).lineLimit(2).truncationMode(.head)
                             }
-                            Text("starts \(e.preview) · \(e.length) characters" + (e.purpose.isEmpty ? "" : " · " + e.purpose))
+                            Text((e.personal ? e.what + " · " : "") + "starts \(e.preview) · \(e.length) characters" + (e.purpose.isEmpty ? "" : " · " + e.purpose))
                                 .font(.system(size: 10)).foregroundStyle(.tertiary).lineLimit(2)
                         }
                     }

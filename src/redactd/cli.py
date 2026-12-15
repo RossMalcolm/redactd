@@ -287,6 +287,7 @@ def status(args) -> int:
             ("screenshot setting", s.get("screenshots")), ("long output checked on", s.get("long_output", "CPU")),
             ("requests with tool output", f"{s.get('requests', 0)} (last {ago(s.get('last'))})"),
             ("tool outputs checked", s.get("strings", 0)), ("tool outputs redacted", s.get("redacted", 0)),
+            ("personal values replaced", s.get("pii", 0)),
             ("screenshots checked", s.get("images", 0)), ("screenshots painted", s.get("images_redacted", 0)),
             ("screenshots withheld", s.get("images_withheld", 0)), ("requests it could not check", s.get("errors", 0))]
     for name, value in rows:
@@ -388,23 +389,62 @@ def env(args) -> int:
 # ---- scrub and doctor
 
 def apply(text: str, spans) -> str:
+    """spans: (start, end) or (start, end, replacement)."""
     out, pos = [], 0
-    for a, b in sorted(tuple(s[:2]) for s in spans):
+    for a, b, *mask in sorted(spans, key=lambda s: (s[0], s[1])):
         if a >= pos:
-            out += [text[pos:a], MASK]
+            out += [text[pos:a], mask[0] if mask else MASK]
             pos = b
     return "".join(out + [text[pos:]])
 
 
 def scrub(args) -> int:
     need_setup()
+    from redactd import pii
     from redactd.guard.load import load_guard
     text = Path(args.file).read_text(errors="replace") if args.file else sys.stdin.read()
-    spans = load_guard(paths.MODEL, gpu=False, say=lambda m: None)(text, args.command)
-    sys.stdout.write(apply(text, spans))
+    spans = [(a, b, MASK, "secret") for a, b in load_guard(paths.MODEL, gpu=False, say=lambda m: None)(text, args.command)]
+    labels = pii.Labels()
+    spans += [(a, b, labels(kind, text[a:b]), pii.KINDS[kind]) for a, b, kind, mode in pii.Policy(paths.PII, own=pii.own_identity()).spans(text)
+              if mode != "few" and not any(a < y and b > x for x, y, *_ in spans)]
+    sys.stdout.write(apply(text, [s[:3] for s in spans]))
     if args.show:
-        for a, b in spans:
-            print(f"hidden {a}-{b}: {text[a:a + 4]}… ({b - a} characters)", file=sys.stderr)
+        for a, b, mask, what in sorted(spans):
+            print(f"hidden {a}-{b}: {what}, {text[a:a + 4]}… ({b - a} characters)" + ("" if mask == MASK else f" -> {mask}"), file=sys.stderr)
+    return 0
+
+
+def pii_(args) -> int:
+    """Show or change which kinds of personal data are replaced. A running guard picks a change up on its next request."""
+    from redactd import pii
+    policy, a = pii.Policy(paths.PII), args.args
+    usage = ("usage:  redactd pii                      show the settings\n"
+             f"        redactd pii KIND MODE            KIND: {', '.join(pii.KINDS)}; MODE: {', '.join(pii.MODES)}\n"
+             "        redactd pii bulk N               how many different values in one output count as bulk\n"
+             "        redactd pii allow VALUE          never replace this value (forget VALUE undoes it)\n"
+             "        redactd pii off | on             every kind off, or back to the defaults")
+    s = policy.settings
+    if a in (["off"], ["on"]):
+        s.update({k: "off" if a == ["off"] else pii.DEFAULT[k] for k in pii.KINDS})
+    elif len(a) == 2 and a[0] in pii.KINDS and a[1] in pii.MODES:
+        s[a[0]] = a[1]
+    elif len(a) == 2 and a[0] == "bulk" and a[1].isdigit() and int(a[1]) > 0:
+        s["bulk"] = int(a[1])
+    elif len(a) == 2 and a[0] in ("allow", "forget"):
+        s["allow"] = sorted({v for v in s.get("allow") or [] if v != a[1]} | ({a[1]} if a[0] == "allow" else set()))
+    elif a:
+        print(usage, file=sys.stderr)
+        return 2
+    if a:
+        policy.save()
+    meaning = {"always": "replaced without asking", "ask": "asks first", "off": "left alone",
+               "bulk": f"left alone, unless one output holds {s['bulk']} or more different ones; then it asks"}
+    print("Personal data in tool output (a value is replaced by a placeholder such as [EMAIL_1]):")
+    for kind, name in pii.KINDS.items():
+        print(f"  {kind:<7}{name:<24}{s[kind]:<8}{meaning.get(s[kind], '')}")
+    own = pii.own_identity()
+    print(f"  never replaced: {', '.join(own + list(s.get('allow') or [])) or 'nothing'}" + ("  (the first is your git email)" if own else ""))
+    print("Change one with `redactd pii KIND MODE`. Output the guard has already checked keeps its earlier result.")
     return 0
 
 
@@ -435,6 +475,7 @@ def events(args) -> int:
     for m in rows:
         what = {"screenshot": "screenshot", "screenshot_withheld": "screenshot withheld"}.get(m["kind"], m["command"] or m.get("tool") or "tool output")
         what += "   [sent as is, your choice]" if m.get("status") == "sent" else ""
+        what += f"   {m['what']}" + (f" -> {m['placeholder']}" if m.get("placeholder") else "") if m.get("what") not in (None, "secret") else ""
         print(f"{time.strftime('%H:%M:%S', time.localtime(m['ts']))}  {what[:60]}")
         print(f"          {m['where'][:120]}" + (f"   ({m['preview']} {m['length']} characters)" if m["length"] else ""))
         place = [m.get("path") or "", f"in {m['cwd']}" if m.get("cwd") and not str(m.get("path", "")).startswith("/") else "",
@@ -515,6 +556,9 @@ def main(argv=None) -> int:
     p.add_argument("--cpu", action="store_true", help="never use the Apple GPU")
     p.add_argument("--no-ask", action="store_true", help="redact without asking first")
     p.set_defaults(fn=global_)
+    p = sub.add_parser("pii", help="which kinds of personal data are replaced (cards, IDs, bank accounts, emails, phones)")
+    p.add_argument("args", nargs="*")
+    p.set_defaults(fn=pii_)
     p = sub.add_parser("status", help="is it running, and what has it redacted")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=status)

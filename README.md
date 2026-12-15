@@ -154,6 +154,42 @@ asked the agent, what the agent said it was doing, and the file or command and l
 The question does not take the keyboard, so a key you press while typing somewhere else cannot send a secret. To skip
 the question and always redact, start with `redactd run --no-ask claude` or `redactd start --no-ask`.
 
+## Personal data
+
+Besides secrets, the guard replaces personal data it can recognise by rule: card numbers, US and Canadian government
+ID numbers, international bank account numbers, email addresses and phone numbers. Each value becomes a placeholder
+such as `[EMAIL_1]`. The same value gets the same placeholder for as long as the guard runs, so the agent can still
+count, join and tell rows apart:
+
+```
+1,Ada Pell,ada.pell@northwind-mail.io,(415) 867-5309,4539 1488 0343 6467,536-90-4399
+1,Ada Pell,[EMAIL_1],[PHONE_1],[CARD_1],[ID_1]
+```
+
+| Kind | Default | What that means |
+| --- | --- | --- |
+| `card`, `id`, `iban` | `always` | replaced without asking |
+| `email`, `phone` | `bulk` | left alone, unless one tool output holds 5 or more different ones; then it asks once for all of them |
+
+An agent needs the odd email address to do its work (a commit author, a contact in a config file), so one or two pass.
+A customer export does not. Once a value has been replaced, it is replaced wherever it shows up next.
+
+<img src="docs/pii-ask.png" width="420" alt="redactd asking whether to send 6 email addresses and 6 phone numbers from a customer export (made-up values)"> <img src="docs/pii-menu-bar.png" width="380" alt="The menu bar panel listing each replaced value with its kind and placeholder (made-up values)">
+
+```bash
+redactd pii                  # show the settings
+redactd pii email always     # a kind: card, id, iban, email, phone; a mode: always, ask, bulk, off
+redactd pii allow me@work.io # never replace this value
+redactd pii off              # leave all personal data alone
+```
+
+Card, ID and bank account numbers must pass their check digits, so an order number that merely looks like a card is
+left alone. Published test values are skipped: `example.com` addresses, test card numbers, 555 phone numbers. Your own
+git email address is never replaced. A running guard picks up a changed setting on its next request.
+
+Names, street addresses and dates of birth are not found yet: they need the model, not rules. The agent also cannot
+use a real value it was not given, so it cannot email `[EMAIL_1]` for you.
+
 ## See what was hidden
 
 ```bash
@@ -199,6 +235,7 @@ The app is built on your Mac by `redactd setup` and needs macOS 13 or newer. If 
 - **It can hide harmless text,** such as an unusual commit hash or a long random-looking identifier. In everyday output from ten open-source projects it changed 2.7% of tool outputs.
 - **Redaction blocks tasks that need the secret itself,** such as copying a credential from one file to another.
 - **Answers about what not to commit get less specific.** One blind model grader found guarded answers no worse overall (worse in 102 of 287 pairs, better in 107), but clearly worse in 12 of 36 pairs for a "what should not be committed" question, where the secret is the finding. A second grader has not finished.
+- **Personal data is found by rule and has not been evaluated.** The rules have unit tests and one end-to-end check with a made-up customer export. How often they miss a value or replace a harmless number in real projects is not measured. Names and addresses are not found.
 - **It only looks at tool output.** Secrets you type into a prompt are not touched.
 - **Screenshots: text only.** QR codes and barcodes are not read. The screenshot test used one test site with little other text, so how often it paints over harmless text on real pages is not measured.
 - **It was tested with planted secrets,** not against someone deliberately encoding a secret to get past it.
