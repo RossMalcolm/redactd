@@ -169,17 +169,17 @@ count, join and tell rows apart:
 | Kind | Default | What that means |
 | --- | --- | --- |
 | `card`, `id`, `iban` | `always` | replaced without asking |
-| `email`, `phone`, `name`, `address`, `dob` | `ask` | asks first, once for everything found in one tool output; no answer means replace |
+| `email`, `phone` | `ask` | asks first, once for everything found in one tool output; no answer means replace |
 
 An agent needs the odd email address to do its work (a commit author, a contact in a config file). Answer Send as is
 and that value is not asked about again; set a kind to `off` to stop being asked about it at all. Once a value has been
 replaced, it is replaced wherever it shows up next.
 
-<img src="docs/pii-ask.png" width="420" alt="redactd asking whether to send 6 names, 6 email addresses and 1 secret, with each value listed (made-up values)"> <img src="docs/pii-menu-bar.png" width="380" alt="The menu bar panel listing each replaced value with its kind and placeholder (made-up values)">
+<img src="docs/pii-ask.png" width="420" alt="redactd asking whether to send 6 email addresses, 6 phone numbers and 1 secret, with each value listed (made-up values)"> <img src="docs/pii-menu-bar.png" width="380" alt="The menu bar panel listing each replaced value with its kind and placeholder (made-up values)">
 
 ```bash
 redactd pii                  # show the settings
-redactd pii email always     # a kind: card, id, iban, email, phone, name, address, dob; a mode: always, ask, off
+redactd pii email always     # a kind: card, id, iban, email, phone; a mode: always, ask, off
 redactd pii allow me@work.io # never replace this value
 redactd pii off              # leave all personal data alone
 ```
@@ -195,31 +195,9 @@ Card, ID and bank account numbers must pass their check digits, so an order numb
 left alone. Published test values are skipped: `example.com` addresses, test card numbers, 555 phone numbers. Your own
 git email address is never replaced. A running guard picks up a changed setting on its next request.
 
-### Names, addresses and birth dates
-
-These cannot be found by rule, so a second small model looks for them. It is a separate model from the secrets tagger
-(started from its encoder, trained for 10 minutes on 12,000 made-up records plus 5,000 outputs with nothing personal
-in them), and the secrets tagger is unchanged. All three kinds default to `ask`.
-
-```
-1,Ada Pell,"12 Larkspur Lane, Apt 4, Boise, ID 83702",1987-04-12,pro
-1,[NAME_1],"[ADDRESS_1]",[DOB_1],pro
-```
-
-**The model is not published yet,** so `redactd setup` does not download it and these three kinds are not checked on a
-fresh install. To use a copy you have: `redactd setup --people-from DIR`. It needs PyTorch.
-
-How well it works, so far:
-
-| Checked on | Result |
-| --- | --- |
-| 1,500 made-up outputs with names and streets it never trained on | found 5,149 of 5,149 names, 2,395 of 2,395 addresses, 1,435 of 1,435 birth dates |
-| 1,500 more in four formats it never trained on | found all 5,574 names, 4,899 addresses and 4,516 birth dates |
-| 600 made-up outputs holding keys, hashes and logs | 0 marked |
-| 697 real outputs from ten open-source projects | marked something in 151; by eye most marks are real commit authors, and roughly one in five is a package, language or header name (Werkzeug, Deutsch, Etag) |
-
-The made-up test sets are easy and say little. The real-project row has not been labelled or counted properly, and no
-one has measured how many real names it misses. Treat this as a first version.
+Names, street addresses and dates of birth are **not** found. A model for them was tried in 0.5.0 and taken out again: on
+real project output it found fewer than half the names and most single words it marked were not names. Personal data
+support is work in progress; the only model in redactd is the secrets tagger (v4).
 
 ### The agent can still use the values
 
@@ -284,8 +262,8 @@ The app is built on your Mac by `redactd setup` and needs macOS 13 or newer. If 
 - **It can hide harmless text,** such as an unusual commit hash or a long random-looking identifier. In everyday output from ten open-source projects it changed 2.7% of tool outputs.
 - **Redaction blocks tasks that need the secret itself,** such as copying a credential from one file to another.
 - **Answers about what not to commit get less specific.** One blind model grader found guarded answers no worse overall (worse in 102 of 287 pairs, better in 107), but clearly worse in 12 of 36 pairs for a "what should not be committed" question, where the secret is the finding. A second grader has not finished.
-- **Personal data: evaluated once, and it fell short.** In [eval 14](https://github.com/nathanvonhatten/agent-EDSL-research/blob/main/docs/eval14-results.md) (version 0.5.0 with the 5-or-more default it had then) the name model found 44% of real contributor names in tool output from 20 open-source projects, and most single words it marked as names were not names. The rules found 39% of made-up phone numbers, 40% of government IDs and 77% of card numbers; names, addresses, birth dates, emails and bank account numbers in made-up records were found 96% to 100% of the time. In 60 guarded live runs, about 62% to 68% still sent at least one personal value. The settings have changed since (every kind now asks by default) and have not been evaluated again.
-- **Putting values back is only proven with Claude Code.** In eval 14 it kept task success within 4 points of no guard. Codex ran through the same guard, but never used a placeholder, so its path has unit tests only.
+- **Personal data is work in progress and has no evaluation to point to.** The rules have unit tests and miss many phone number formats, some card brands and government IDs other than US and Canadian ones. Names, street addresses and dates of birth are not found at all.
+- **Putting values back was checked live with Claude Code only.** The Codex path has unit tests, not a live run.
 - **It only looks at tool output.** Secrets you type into a prompt are not touched.
 - **Screenshots: text only.** QR codes and barcodes are not read. The screenshot test used one test site with little other text, so how often it paints over harmless text on real pages is not measured.
 - **It was tested with planted secrets,** not against someone deliberately encoding a secret to get past it.

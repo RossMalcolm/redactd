@@ -135,15 +135,6 @@ def setup(args) -> int:
     else:
         fetch("tagger-v4-cpu.tar.gz")
         say("✓", "model downloaded and checked")
-    if args.people_from:
-        src = Path(args.people_from).expanduser()
-        if not (src / "model.safetensors").exists():
-            raise SystemExit(f"no personal-data model in {src}")
-        shutil.copytree(src, paths.PEOPLE, dirs_exist_ok=True)
-        say("✓", f"personal-data model copied from {src}")
-    say("✓" if (paths.PEOPLE / "model.safetensors").exists() else "·",
-        "names, addresses and birth dates: model installed" if (paths.PEOPLE / "model.safetensors").exists() else
-        "names, addresses and birth dates are not checked: that model is not published yet (cards, IDs, emails and phones are found by rule)")
     if (paths.MODEL / "model.safetensors").exists():
         say("✓", "full weights already there")
     elif args.small:
@@ -294,7 +285,6 @@ def status(args) -> int:
              else "off: only agents started with `redactd run`"),
             ("asks before redacting", "yes (in the menu bar app; redacts if you do not answer)" if s.get("ask") else "no"),
             ("screenshot setting", s.get("screenshots")), ("long output checked on", s.get("long_output", "CPU")),
-            ("names and addresses", f"checked on the {s['people']}" if s.get("people") else "not checked (model not installed)"),
             ("requests with tool output", f"{s.get('requests', 0)} (last {ago(s.get('last'))})"),
             ("tool outputs checked", s.get("strings", 0)), ("tool outputs redacted", s.get("redacted", 0)),
             ("personal values replaced", s.get("pii", 0)), ("put back in replies", s.get("restored", 0)),
@@ -416,8 +406,6 @@ def scrub(args) -> int:
     spans = [(a, b, MASK, "secret") for a, b in load_guard(paths.MODEL, gpu=False, say=lambda m: None)(text, args.command)]
     labels = pii.Labels()
     policy = pii.Policy(paths.PII, own=pii.own_identity())
-    from redactd.guard.people import load_people
-    policy.model = load_people(paths.PEOPLE, say=lambda m: None)
     spans += [(a, b, labels(kind, text[a:b]), pii.KINDS[kind]) for a, b, kind, mode in policy.spans(text)
               if not any(a < y and b > x for x, y, *_ in spans)]
     sys.stdout.write(apply(text, [s[:3] for s in spans]))
@@ -456,9 +444,8 @@ def pii_(args) -> int:
     print(f"Secrets in tool output:\n  {'secret':<9}{'secret':<24}{secret:<8}"
           + {"always": "redacted without asking", "ask": "asks first", "off": "SENT AS THEY ARE: secrets are not redacted"}[secret])
     print("Personal data in tool output (a value is replaced by a placeholder such as [EMAIL_1]):")
-    have = (paths.PEOPLE / "model.safetensors").exists()
     for kind, name in pii.KINDS.items():
-        print(f"  {kind:<9}{name:<24}{s[kind]:<8}{meaning.get(s[kind], '')}" + ("   (model not installed: not checked)" if kind in pii.BY_MODEL and not have else ""))
+        print(f"  {kind:<9}{name:<24}{s[kind]:<8}{meaning.get(s[kind], '')}")
     own = pii.own_identity()
     print(f"  never replaced: {', '.join(own + list(s.get('allow') or [])) or 'nothing'}" + ("  (the first is your git email)" if own else ""))
     print("  when the model's reply uses a placeholder: " + ("the real value is put back on this Mac, so tools run on real data"
@@ -559,7 +546,6 @@ def main(argv=None) -> int:
     p.add_argument("--small", action="store_true", help="skip the full weights (560 MB); long output is then checked on the CPU, several times slower")
     p.add_argument("--full", action="store_true", help=argparse.SUPPRESS)  # the default since 0.2
     p.add_argument("--model-from", metavar="DIR", help="copy the model from a folder instead of downloading it")
-    p.add_argument("--people-from", metavar="DIR", help="copy the personal-data model (names, addresses, birth dates) from a folder")
     p.set_defaults(fn=setup)
     for name, fn, text in (("start", start, "start the guard in the background"), ("run", run, "start an agent behind the guard")):
         p = sub.add_parser(name, help=text)

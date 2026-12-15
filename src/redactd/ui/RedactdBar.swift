@@ -83,7 +83,7 @@ final class Store: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     var home: String { (path as NSString).deletingLastPathComponent }
 
     /// The order the kinds are listed in; the guard sends their names.
-    static let order = ["secret", "card", "id", "iban", "email", "phone", "name", "address", "dob"]
+    static let order = ["secret", "card", "id", "iban", "email", "phone"]
 
     func setMode(_ kind: String, _ mode: String) {
         modes[kind] = mode

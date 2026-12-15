@@ -1,6 +1,5 @@
 """Personal data in tool output. Found by rule: card numbers, government ID numbers, bank account numbers, email
-addresses and phone numbers. Found by a small model, when it is installed (redactd.guard.people): names, street
-addresses and dates of birth.
+addresses and phone numbers.
 
 Each kind has a setting:
   always  replace it without asking
@@ -26,14 +25,13 @@ import subprocess
 from pathlib import Path
 
 KINDS = {"card": "card number", "id": "government ID number", "iban": "bank account number",
-         "email": "email address", "phone": "phone number", "name": "name", "address": "street address", "dob": "date of birth"}
-BY_MODEL = ("name", "address", "dob")
+         "email": "email address", "phone": "phone number"}
 MODES = ("always", "ask", "off")
 # Secrets have a setting too. They are found by the secrets model, not here.
 SECRET_MODES = MODES
 CONTROLS = {"secret": "secret", **KINDS}      # everything with a setting, in the order the app lists it
 DEFAULT = {"secret": "ask", "card": "always", "id": "always", "iban": "always", "email": "ask", "phone": "ask",
-           "name": "ask", "address": "ask", "dob": "ask", "allow": [],
+           "allow": [],
            "restore": True}   # put real values back into the model's reply on this machine (redactd.proxy.restore)
 
 
@@ -57,8 +55,6 @@ def normal(kind: str, value: str) -> str:
         return value.lower()
     if kind == "iban":
         return re.sub(r"\s", "", value).upper()
-    if kind in BY_MODEL:
-        return " ".join(value.casefold().split())
     return digits(value)
 
 
@@ -142,9 +138,8 @@ def is_phone(m: re.Match, text: str) -> bool:
     return m[3] != "555" and len(set(n)) > 3
 
 
-def find(text: str, kinds=KINDS, model=None) -> list[tuple[int, int, str]]:
-    """Every personal value in `text` as (start, end, kind), in order, with no two overlapping. `model` is the
-    personal-data tagger, text -> [(start, end, kind)]; where it and a rule overlap, the rule's answer is kept."""
+def find(text: str, kinds=KINDS) -> list[tuple[int, int, str]]:
+    """Every personal value in `text` as (start, end, kind), in order, with no two overlapping."""
     hits = []
     if "card" in kinds:
         hits += [(*m.span(), "card") for m in CARD.finditer(text) if is_card(m[0])]
@@ -157,9 +152,6 @@ def find(text: str, kinds=KINDS, model=None) -> list[tuple[int, int, str]]:
         hits += [(*m.span(), "email") for m in EMAIL.finditer(text) if is_email(m, text)]
     if "phone" in kinds:
         hits += [(*m.span(), "phone") for rule in (PHONE_INTL, PHONE_NA) for m in rule.finditer(text) if is_phone(m, text)]
-    if model and any(k in kinds for k in BY_MODEL):
-        hits += [(a, b, kind) for a, b, kind in model(text) if kind in kinds and kind in BY_MODEL
-                 and not any(a < y and b > x for x, y, _ in hits)]
     out = []
     for a, b, kind in sorted(hits, key=lambda h: (h[0], -h[1])):
         if not out or a >= out[-1][1]:
@@ -181,7 +173,6 @@ class Policy:
 
     def __init__(self, path: Path | None = None, own=(), settings: dict | None = None):
         self.path, self.own, self.stamp = path, [v.lower() for v in own], None
-        self.model = None     # the personal-data tagger, when it is installed (redactd.guard.people.load_people)
         self.settings = {**DEFAULT, **(settings or {})}
         self.load()
 
@@ -231,7 +222,7 @@ class Policy:
     def spans(self, text: str) -> list[tuple[int, int, str, str]]:
         """(start, end, kind, mode) for each value found; mode is "always" or "ask"."""
         modes = self.modes()
-        hits = [h for h in find(text, [k for k in KINDS if modes[k] != "off"], self.model) if not self.allowed(h[2], text[h[0]:h[1]])]
+        hits = [h for h in find(text, [k for k in KINDS if modes[k] != "off"]) if not self.allowed(h[2], text[h[0]:h[1]])]
         return [(a, b, k, modes[k]) for a, b, k in hits]
 
 

@@ -153,8 +153,6 @@ async def serve(port: int, images: str, gpu: bool | None, ask: float = 0, open_a
     redactor.events = events = Events()
     from redactd import pii
     redactor.pii = events.policy = pii.Policy(paths.PII, own=pii.own_identity())
-    from redactd.guard.people import load_people
-    redactor.pii.model = load_people(paths.PEOPLE, gpu=gpu, say=lambda m: print(m, flush=True))
     if ask:   # hold the request and let the user choose; no app open or no answer in `ask` seconds means redact
         redactor.ask = lambda items: events.ask(items, ask)
     master = DumpMaster(Options(), with_termlog=False, with_dumper=False)
@@ -166,7 +164,6 @@ async def serve(port: int, images: str, gpu: bool | None, ask: float = 0, open_a
         master.options.update(mode=[f"upstream:{os.environ['REDACTD_UPSTREAM']}"],
                               **({"ssl_verify_upstream_trusted_ca": os.environ["REDACTD_UPSTREAM_CA"]} if os.environ.get("REDACTD_UPSTREAM_CA") else {}))
     stats = Stats(port, images, getattr(guard, "long_output", "CPU"), bool(ask))
-    stats.data["people"] = getattr(redactor.pii.model, "device", None)     # where names and addresses are checked, if at all
     stats.write()
     master.addons.add(Guard(redactor, stats))
     loop = asyncio.get_running_loop()
