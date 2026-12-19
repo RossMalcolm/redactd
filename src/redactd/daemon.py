@@ -17,7 +17,7 @@ import signal
 import threading
 import time
 
-from redactd import __version__, paths
+from redactd import __version__, paths, system
 from redactd.events import Events
 from redactd.proxy.redact import Redactor
 
@@ -173,9 +173,8 @@ async def serve(port: int, images: str, gpu: bool | None, ask: float = 0, open_a
         loop.add_signal_handler(sig, master.shutdown)
     ui = await events.serve(paths.SOCK, {"version": __version__, "port": port, "screenshots": images, "ask": bool(ask)})
     print(f"redactd {__version__} listening on 127.0.0.1:{port}, screenshots: {images}", flush=True)
-    if open_app and paths.APP.exists():   # started at login, with nobody to run `redactd ui`
-        import subprocess
-        subprocess.Popen(["open", "-g", str(paths.APP), "--args", str(paths.SOCK)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if open_app and system.MENU_BAR_APP and paths.APP.exists():   # started at login, with nobody to run `redactd ui`
+        system.open_app(paths.APP, paths.SOCK, wait=False)
     try:
         await master.run()
     finally:
@@ -186,8 +185,8 @@ async def serve(port: int, images: str, gpu: bool | None, ask: float = 0, open_a
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--port", type=int, default=paths.PORT)
-    ap.add_argument("--images", choices=paths.IMAGE_MODES, default="redact")
-    ap.add_argument("--cpu", action="store_true", help="never use the Apple GPU")
+    ap.add_argument("--images", choices=paths.IMAGE_MODES, default=system.DEFAULT_IMAGES)
+    ap.add_argument("--cpu", action="store_true", help="never use the GPU")
     ap.add_argument("--open-app", action="store_true", help="open the menu bar app once the guard is listening")
     ap.add_argument("--ask", type=float, default=0, metavar="SECONDS", help="ask before redacting, and redact if there is no answer in this long")
     args = ap.parse_args(argv)

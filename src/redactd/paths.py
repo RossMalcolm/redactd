@@ -4,7 +4,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-HOME = Path(os.environ.get("REDACTD_HOME") or "~/Library/Application Support/redactd").expanduser()
+from redactd import system
+
+HOME = Path(os.environ["REDACTD_HOME"]).expanduser() if os.environ.get("REDACTD_HOME") else system.default_home()
 MODEL = HOME / "models" / "tagger-v4"
 ONNX = MODEL / "onnx" / "tagger-int8.onnx"
 CONF = HOME / "mitmproxy"                    # the proxy's own certificate authority, made on this machine
