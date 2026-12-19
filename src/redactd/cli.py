@@ -9,7 +9,7 @@
     redactd doctor              check the installation
     redactd scrub FILE          redact a file or piped text and print it
     redactd env                 print the variables `run` sets, to start an agent yourself
-    redactd global on|off       guard every Claude Code session on this Mac, not only ones started with `run`
+    redactd global on|off       guard every Claude Code session on this Mac, not only ones started with `run` (macOS)
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from redactd import __version__, paths
+from redactd import __version__, paths, system
 
 RELEASE = "https://github.com/nathanvonhatten/EDSL-model/releases/download/v4/"
 ARCHIVES = {  # name -> (sha256, megabytes)
@@ -55,19 +55,26 @@ def apple_tools() -> bool:
     return r.returncode == 0 and Path(r.stdout.strip()).exists()
 
 
+LINUX_LIMITS = ("on Linux, text is guarded by the same guard as on a Mac, but screenshots are withheld instead of redacted, "
+                "redactd redacts without asking you first (there is no menu bar app yet), global mode is not available, "
+                "and long output is checked on the CPU")
+
+
 def missing() -> list[tuple[str, str]]:
-    """What this Mac lacks, each with what it costs you and how to fix it. Empty when nothing is missing."""
+    """What this machine lacks, each with what it costs you and how to fix it. Empty when nothing is missing."""
     import platform
     out = []
-    if sys.platform != "darwin":
-        out.append(("macOS", "redactd is built for macOS; the screenshot reader and the menu bar app cannot be built here"))
+    if system.LINUX:
+        out.append(("the parts that need macOS", LINUX_LIMITS))
+    elif not system.MAC:
+        out.append(("macOS", f"redactd is built for macOS and Linux, not {system.NAME}; it may not work here"))
     elif platform.machine() != "arm64":
         out.append(("an Apple-silicon Mac", "this Mac has an Intel processor: long output is checked on the CPU, several times slower. Nothing else changes"))
-    if sys.platform == "darwin" and not apple_tools():
+    if system.MAC and not apple_tools():
         out.append(("Apple's command line tools",
                     "without them the screenshot reader and the menu bar app cannot be built, so screenshots are withheld instead of "
                     "redacted and redactd redacts without asking you first. Text is still redacted. To fix: " + TOOLS_FIX))
-    if sys.platform == "darwin" and int(platform.mac_ver()[0].split(".")[0] or 0) < 13:
+    if system.MAC and int(platform.mac_ver()[0].split(".")[0] or 0) < 13:
         out.append(("macOS 13 or newer", "the menu bar app needs it, so on this version redactd redacts without asking you first"))
     return out
 
@@ -139,23 +146,27 @@ def setup(args) -> int:
         say("✓", "full weights already there")
     elif args.small:
         say("·", "full weights skipped: long output will be checked on the CPU, which is several times slower")
+    elif not system.GPU and not args.model_from:
+        say("·", f"full weights skipped: they are only used on the Apple GPU, and long output is checked on the CPU on {system.NAME}")
     elif not args.model_from:
         fetch("tagger-v4-weights.tar.gz")
         say("✓", "full weights downloaded and checked (long output runs on the Apple GPU)")
     make_certificate()
-    say("✓", "local certificate ready (it is not added to your keychain)")
-    try:
-        from redactd.proxy.imageguard import build_helper
-        build_helper()
-        say("✓", "screenshot reader built")
-    except (OSError, subprocess.CalledProcessError) as e:
-        say("!", "screenshot reader not built, so screenshots are withheld instead of redacted. " + (build_reason(e) if apple_tools() else "It needs Apple's command line tools (above)."))
-    try:
-        from redactd.ui.build import build_app
-        build_app()
-        say("✓", "menu bar app built (open it with `redactd ui`)")
-    except (OSError, subprocess.CalledProcessError) as e:
-        say("!", "menu bar app not built, so redactd redacts without asking you first and `redactd ui` does not work. " + (build_reason(e) if apple_tools() else "It needs Apple's command line tools (above)."))
+    say("✓", "local certificate ready (it is not added to your " + ("keychain)" if system.MAC else "system's trusted certificates)"))
+    if system.SCREENSHOT_READER:
+        try:
+            from redactd.proxy.imageguard import build_helper
+            build_helper()
+            say("✓", "screenshot reader built")
+        except (OSError, subprocess.CalledProcessError) as e:
+            say("!", "screenshot reader not built, so screenshots are withheld instead of redacted. " + (build_reason(e) if apple_tools() else "It needs Apple's command line tools (above)."))
+    if system.MENU_BAR_APP:
+        try:
+            from redactd.ui.build import build_app
+            build_app()
+            say("✓", "menu bar app built (open it with `redactd ui`)")
+        except (OSError, subprocess.CalledProcessError) as e:
+            say("!", "menu bar app not built, so redactd redacts without asking you first and `redactd ui` does not work. " + (build_reason(e) if apple_tools() else "It needs Apple's command line tools (above)."))
     print("Ready. Start an agent with:  redactd run claude" if not lacking else
           "Ready, with the limits marked ! above. Start an agent with:  redactd run claude")
     return 0
@@ -202,13 +213,28 @@ def open_app():
     """Open the menu bar app if it is not open. The question before redacting is shown there, so asking needs it."""
     try:
         from redactd.ui.build import build_app
-        subprocess.run(["open", "-g", str(build_app()), "--args", str(paths.SOCK)], check=True, capture_output=True)
+        system.open_app(build_app(), paths.SOCK)
     except (OSError, subprocess.CalledProcessError) as e:
         print("redactd could not open its menu bar app, so it will redact without asking you first. " + build_reason(e), file=sys.stderr)
 
 
+def images_setting(args) -> str:
+    """The screenshot setting to start with. Redacting needs the screenshot reader, which only macOS has so far."""
+    images = getattr(args, "images", None) or system.DEFAULT_IMAGES
+    if images.startswith("redact") and not system.SCREENSHOT_READER:
+        raise SystemExit(f"--images {images} needs the screenshot reader, which is not available on {system.NAME} yet. "
+                         "Use --images withhold (the default here) or --images pass.")
+    return images
+
+
+def asking(args) -> bool:
+    """Ask before redacting? The question is shown in the menu bar app, so without one redactd redacts without asking."""
+    return system.MENU_BAR_APP and not getattr(args, "no_ask", False)
+
+
 def start(args) -> int:
     need_setup()
+    images = images_setting(args)
     if pid():
         s = stats()
         if getattr(args, "images", None) and s.get("screenshots") != args.images:
@@ -221,11 +247,11 @@ def start(args) -> int:
         return 0
     if listening(paths.PORT):
         raise SystemExit(f"port {paths.PORT} is in use by another program. Set REDACTD_PORT to another port.")
-    command = [sys.executable, "-m", "redactd.daemon", "--port", str(paths.PORT), "--images", getattr(args, "images", None) or "redact"]
+    command = [sys.executable, "-m", "redactd.daemon", "--port", str(paths.PORT), "--images", images]
     if getattr(args, "cpu", False):
         command.append("--cpu")
-    asking = not getattr(args, "no_ask", False)
-    if asking:
+    ask = asking(args)
+    if ask:
         command += ["--ask", str(ASK_SECONDS)]
     with paths.LOG.open("a") as log:
         proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
@@ -233,7 +259,7 @@ def start(args) -> int:
     for _ in range(600):
         if listening(paths.PORT):
             print(" ready", file=sys.stderr)
-            if asking:
+            if ask:
                 open_app()
             return 0
         if proc.poll() is not None:
@@ -329,6 +355,8 @@ def run(args) -> int:
 def global_(args) -> int:
     """Guard every Claude Code session on this Mac, or stop doing so."""
     from redactd import globalmode as g
+    if not system.GLOBAL_MODE:
+        raise SystemExit(system.not_here("Global mode") + " Start each agent with `redactd run`, for example `redactd run claude`.")
     if args.state == "status":
         print("Global mode is " + ("on." if g.is_on() else "off."))
         for p in g.problems():
@@ -448,7 +476,7 @@ def pii_(args) -> int:
         print(f"  {kind:<9}{name:<24}{s[kind]:<8}{meaning.get(s[kind], '')}")
     own = pii.own_identity()
     print(f"  never replaced: {', '.join(own + list(s.get('allow') or [])) or 'nothing'}" + ("  (the first is your git email)" if own else ""))
-    print("  when the model's reply uses a placeholder: " + ("the real value is put back on this Mac, so tools run on real data"
+    print("  when the model's reply uses a placeholder: " + (f"the real value is put back on {system.MACHINE}, so tools run on real data"
                                                          if s.get("restore", True) else "it is left as it is (restore is off)"))
     print("Change one with `redactd pii KIND MODE`. Output the guard has already checked keeps its earlier result.")
     return 0
@@ -456,12 +484,14 @@ def pii_(args) -> int:
 
 def ui(args) -> int:
     """Open the menu bar app. It shows redactions from the running guard and waits for one if none is running."""
+    if not system.MENU_BAR_APP:
+        raise SystemExit(system.not_here("The menu bar app") + " `redactd events` lists what was hidden.")
     from redactd.ui.build import build_app
     try:
         app = build_app()
     except (OSError, subprocess.CalledProcessError) as e:
         raise SystemExit("could not build the menu bar app. " + build_reason(e))
-    subprocess.run(["open", "-g", str(app), "--args", str(paths.SOCK)], check=True)
+    system.open_app(app, paths.SOCK)
     print("redactd is in the menu bar (a shield icon). Quit it from its own panel.")
     return 0
 
@@ -507,22 +537,26 @@ def gpu_check() -> tuple[str, bool, str]:
 
 def doctor(args) -> int:
     checks = [
-        ("macOS", sys.platform == "darwin", "redactd is built for macOS"),
         ("model", paths.ONNX.exists(), "run `redactd setup`"),
         ("local certificate", paths.CA.exists() and paths.BUNDLE.exists(), "run `redactd setup`"),
-        ("Apple's command line tools", apple_tools(), TOOLS_FIX + "; they build the screenshot reader and the menu bar app"),
-        ("screenshot reader", paths.HELPER.exists(), "run `redactd setup`; until it is built screenshots are withheld instead of redacted"),
-        ("menu bar app", (paths.APP / "Contents" / "MacOS" / "redactd-bar").exists(),
-         "run `redactd setup`; until it is built redactd redacts without asking you first"),
     ]
-    for name, cost in missing():
-        if name != "Apple's command line tools":
-            checks.append((name, False, cost))
-    from redactd import globalmode
-    if globalmode.is_on():
-        wrong = globalmode.problems()
-        checks.append(("global mode", not wrong, "; ".join(wrong) + ". Run `redactd global off`, then `redactd global on`"))
-    checks.append(gpu_check())
+    if system.MAC:
+        checks += [
+            ("Apple's command line tools", apple_tools(), TOOLS_FIX + "; they build the screenshot reader and the menu bar app"),
+            ("screenshot reader", paths.HELPER.exists(), "run `redactd setup`; until it is built screenshots are withheld instead of redacted"),
+            ("menu bar app", (paths.APP / "Contents" / "MacOS" / "redactd-bar").exists(),
+             "run `redactd setup`; until it is built redactd redacts without asking you first"),
+        ]
+        for name, cost in missing():
+            if name != "Apple's command line tools":
+                checks.append((name, False, cost))
+        from redactd import globalmode
+        if globalmode.is_on():
+            wrong = globalmode.problems()
+            checks.append(("global mode", not wrong, "; ".join(wrong) + ". Run `redactd global off`, then `redactd global on`"))
+        checks.append(gpu_check())
+    elif not system.LINUX:
+        checks.append(("operating system", False, f"redactd is built for macOS and Linux, not {system.NAME}"))
     n = pid()
     checks.append(("background process", bool(n) and listening(port()), "not running; `redactd run` starts it"))
     if n:
@@ -534,6 +568,8 @@ def doctor(args) -> int:
         bad += not ok and name not in ("background process", "long output on the Apple GPU", "an Apple-silicon Mac", "macOS 13 or newer")
     found = [a for a in ("claude", "codex", "opencode") if shutil.which(a)]
     say("·", "agents found: " + (", ".join(found) or "none of claude, codex, opencode"))
+    if system.LINUX:
+        say("·", LINUX_LIMITS)
     say("·", f"files: {paths.HOME}")
     return 1 if bad else 0
 
@@ -549,14 +585,14 @@ def main(argv=None) -> int:
     p.set_defaults(fn=setup)
     for name, fn, text in (("start", start, "start the guard in the background"), ("run", run, "start an agent behind the guard")):
         p = sub.add_parser(name, help=text)
-        p.add_argument("--images", choices=paths.IMAGE_MODES, help="what to do with screenshots (default: redact)")
-        p.add_argument("--cpu", action="store_true", help="never use the Apple GPU")
+        p.add_argument("--images", choices=paths.IMAGE_MODES, help=f"what to do with screenshots (default here: {system.DEFAULT_IMAGES})")
+        p.add_argument("--cpu", action="store_true", help="never use the GPU")
         p.add_argument("--no-ask", action="store_true", help="redact without asking first")
         if name == "run":
             p.add_argument("agent", nargs=argparse.REMAINDER, help="the agent's command and its arguments")
         p.set_defaults(fn=fn)
     sub.add_parser("stop", help="stop the background process").set_defaults(fn=stop)
-    p = sub.add_parser("global", help="guard every Claude Code session on this Mac (on, off, status)")
+    p = sub.add_parser("global", help="guard every Claude Code session on this Mac (on, off, status; macOS only)")
     p.add_argument("state", choices=("on", "off", "status"))
     p.add_argument("--images", choices=paths.IMAGE_MODES, help="what to do with screenshots (default: redact)")
     p.add_argument("--cpu", action="store_true", help="never use the Apple GPU")

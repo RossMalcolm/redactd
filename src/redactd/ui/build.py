@@ -16,6 +16,9 @@ BINARY = paths.APP / "Contents" / "MacOS" / "redactd-bar"
 
 def build_app(force: bool = False) -> Path:
     """Compile the app if it is missing or older than its source. Needs Apple's command line tools."""
+    from redactd import system
+    if not system.MENU_BAR_APP:
+        raise OSError(system.not_here("The menu bar app"))
     # How the app runs redactd itself, for its global-protection switch.
     paths.HOME.mkdir(parents=True, exist_ok=True)
     (paths.HOME / "cli.json").write_text(json.dumps({

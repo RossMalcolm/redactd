@@ -6,4 +6,4 @@ import os
 # processes redactd starts inherit it. It is forced, not defaulted: nothing here may leave the machine.
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
-__version__ = "0.5.2"
+__version__ = "0.6.0"

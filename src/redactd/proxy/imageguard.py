@@ -50,6 +50,9 @@ def near(text: str, value: str, wrong: int = MAX_WRONG) -> list[tuple[int, int]]
 
 def build_helper(force: bool = False) -> Path:
     """Compile the screenshot reader if it is missing or older than its source."""
+    from redactd import system
+    if not system.SCREENSHOT_READER:
+        raise OSError(system.not_here("The screenshot reader"))
     if force or not BINARY.exists() or BINARY.stat().st_mtime < SOURCE.stat().st_mtime:
         BINARY.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["swiftc", "-O", "-o", str(BINARY), str(SOURCE)], check=True, capture_output=True)

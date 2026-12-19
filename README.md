@@ -243,6 +243,26 @@ rm -rf ~/Library/Application\ Support/redactd
 Then delete the clone. Run `redactd global off` before anything else: while global mode is on, Claude Code cannot reach its
 provider without the guard.
 
+### On Linux (experimental)
+
+The same install works on Linux, without Apple's command line tools:
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install . && .venv/bin/redactd setup
+```
+
+Text is guarded by the same guard and model as on a Mac. What Linux does not have yet:
+
+| | On Linux |
+| --- | --- |
+| Screenshots | withheld, not redacted (the screenshot reader uses Apple's Vision framework). `--images pass` sends them unchecked |
+| Asking before redacting | not available: there is no menu bar app, so redactd always redacts. `redactd events` lists what was hidden |
+| Global mode | not available: start each agent with `redactd run` |
+| Long output | checked on the CPU; `setup` skips the 560 MB of full weights |
+
+Files are kept in `~/.local/share/redactd` (or `$XDG_DATA_HOME/redactd`). The evaluations above ran on macOS; on Linux the
+text guard has unit tests and a manual check through the proxy, not an evaluation.
+
 ## Use
 
 | Command | What it does |
@@ -412,7 +432,7 @@ The app is built on your Mac by `redactd setup` and needs macOS 13 or newer. If 
 - **Screenshots: text only.** QR codes and barcodes are not read. The screenshot test used one test site with little other text, so how often it paints over harmless text on real pages is not measured.
 - **It was tested with planted secrets,** not against someone deliberately encoding a secret to get past it.
 - **The packaged tool is new.** The evaluations ran the same guard code through a separate proxy and service. The single-process version here has unit tests and a manual end-to-end check with Claude Code, not a full evaluation.
-- **macOS only.**
+- **Linux support is text only and new.** See [On Linux](#on-linux-experimental).
 
 ## Development
 
@@ -427,6 +447,7 @@ python3.13 -m venv .venv && .venv/bin/pip install -e .
 | Path | What it is |
 | --- | --- |
 | `src/redactd/cli.py` | The commands |
+| `src/redactd/system.py` | What this operating system can do: file location, GPU, screenshot reader, menu bar app, global mode |
 | `src/redactd/daemon.py` | The background process: a local proxy (mitmproxy) with the guard inside it |
 | `src/redactd/guard/` | Guard v4: the model runner, format rules, hash filter and hex rule |
 | `src/redactd/proxy/redact.py` | Finds tool results in Anthropic and OpenAI requests and rewrites them |
