@@ -6,13 +6,7 @@ Coding and browser agents such as Claude Code, Codex and OpenCode send the outpu
 
 ![The guard runs on your Mac, between the agent and the model provider](docs/how-it-works.svg)
 
-```bash
-redactd setup
-```
-
-```bash
-redactd run claude
-```
+To install it, follow the steps in [Install](#install). They take about ten minutes on a Mac with Apple silicon.
 
 It uses a small model that runs locally (tagger v4 from [EDSL-model](https://github.com/nathanvonhatten/EDSL-model)). Nothing is sent to any service other than the provider your agent already talks to.
 
@@ -69,36 +63,185 @@ Redacting is the default because withholding screenshots costs answers: with eve
 
 ## Install
 
+The steps below take a Mac from nothing to a guarded agent. Each one ends with a way to check that it worked. Run
+the commands in Terminal.
+
 What you need:
 
 | | Needed for | Without it |
 |---|---|---|
 | A Mac with Apple silicon | running the model on the GPU | on an Intel Mac long output is checked on the CPU, several times slower |
-| Python 3.12 or newer | everything | the install refuses to run |
-| Apple's command line tools (`xcode-select --install`; free, about 2 GB, no Xcode needed) | building the screenshot reader and the menu bar app | screenshots are withheld instead of redacted, and redactd redacts without asking first. Text is still redacted |
+| Python 3.12, 3.13 or 3.14 | everything | the install fails. The `python3` that comes with macOS is 3.9 and does not work. Python 3.15 does not work yet either: onnxruntime, which runs the model, has no build for it |
+| Apple's command line tools (free, about 2 GB, no Xcode needed) | `git`, and building the screenshot reader and the menu bar app | screenshots are withheld instead of redacted, and redactd redacts without asking first. Text is still redacted |
 | macOS 13 or newer | the menu bar app | redactd redacts without asking first |
-| About 2 GB of disk | PyTorch (1.1 GB) and the model (0.7 GB) | use `--small` below to skip 560 MB |
+| About 2 GB of disk | PyTorch and the other libraries (1.1 GB) and the model (0.7 GB) | use `--small` in step 5 to skip 560 MB |
 | An agent: `claude`, `codex` or `opencode` | something to guard | `redactd scrub` still works on files and piped text |
 
-From a clone of this repository:
+### 1. Install Apple's command line tools
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install .
+xcode-select -p
+```
+
+If this prints a folder (for example `/Library/Developer/CommandLineTools`), they are already installed: go to step 2.
+Otherwise install them and follow the dialog that opens:
+
+```bash
+xcode-select --install
+```
+
+### 2. Install Python 3.13
+
+Check which Python versions you already have:
+
+```bash
+python3 --version
+```
+
+On most Macs this prints `Python 3.9.6`, Apple's copy, which is too old. Install Python 3.13 with
+[Homebrew](https://brew.sh) (install Homebrew first if `brew` is not found):
+
+```bash
+brew install python@3.13
 ```
 
 ```bash
-.venv/bin/redactd setup
+python3.13 --version
 ```
 
-`setup` downloads the model (100 MB, plus 560 MB of full weights used for long output on the Mac's GPU) and checks its checksums, creates a certificate that exists only on your machine, and builds the screenshot reader and the menu bar app. If something in the table is missing, `setup` says what, what you lose, and how to fix it, and carries on with the rest.
+This should print `Python 3.13.x`. Installing it does not change what `python3` runs. That is still Apple's 3.9, so
+the steps below call `python3.13` by name. Do not use `brew install python`: that installs Python 3.15, which does not
+work yet.
+
+Any Python from 3.12 to 3.14 works, from Homebrew, [python.org](https://www.python.org/downloads/macos/) or elsewhere.
+If you use another version, put its name (for example `python3.12`) in place of `python3.13` below.
+
+### 3. Download and install redactd
 
 ```bash
-.venv/bin/redactd doctor
+git clone https://github.com/nathanvonhatten/redactd.git
+cd redactd
+python3.13 -m venv .venv
+.venv/bin/pip install .
 ```
 
-`doctor` checks the same things at any time and names the fix for each one that fails.
+This puts redactd and its libraries in a `.venv` folder inside the clone. PyTorch makes up most of the 1.1 GB, so the
+download can take a few minutes. To check:
 
-The install includes PyTorch, which is what runs the model on the GPU. To save the 560 MB download, `redactd setup --small` skips the full weights; long output is then checked on the CPU, several times slower, with the same results. `redactd start --cpu` does the same for one run.
+```bash
+.venv/bin/redactd --version
+```
+
+This should print `redactd 0.5.2` (or a later version). Keep the clone where it is: the `redactd` command runs from it. If you move it, run
+`redactd global off` first if you turned global mode on, then repeat steps 3 and 4 in the new place.
+
+### 4. Put `redactd` on your PATH
+
+The command is in `.venv/bin`, which your shell does not search, so typing `redactd` gives
+`zsh: command not found: redactd`. Still inside the `redactd` folder, link it into `~/.local/bin` and add that folder
+to your PATH:
+
+```bash
+mkdir -p ~/.local/bin
+ln -sf "$PWD/.venv/bin/redactd" ~/.local/bin/redactd
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
+```
+
+Open a new Terminal window so the change applies. If `~/.local/bin` was already on your PATH, skip the `echo` line. To check, from any folder:
+
+```bash
+redactd --version
+```
+
+### 5. Set up
+
+```bash
+redactd setup
+```
+
+This takes about a minute. `setup`:
+
+- downloads the model (100 MB, plus 560 MB of full weights used for long output on the Mac's GPU) and checks its checksums
+- creates a certificate that exists only on your machine (it is not added to your keychain)
+- builds the screenshot reader and the menu bar app
+
+When it works, every line has a ✓ and the last line is `Ready. Start an agent with:  redactd run claude`. If something in the
+table above is missing, `setup` marks it with `!`, says what you lose and how to fix it, and carries on with the rest.
+
+To save the 560 MB download, `redactd setup --small` skips the full weights. Long output is then checked on the CPU, several
+times slower, with the same results. `redactd start --cpu` does the same for one run.
+
+Check the installation:
+
+```bash
+redactd doctor
+```
+
+Every line should have a ✓, apart from `background process: not running`. That is expected: the background process starts with
+the first `redactd run`. Run `doctor` at any time; it names the fix for each check that fails.
+
+### 6. Check that it redacts
+
+This needs no agent. It pipes a made-up password through the guard:
+
+```bash
+printf 'DB_USER=admin\nDB_PASSWORD=Xk9mPq2vLr7tWz4n\n' | redactd scrub --show
+```
+
+```
+hidden 26-42: secret, Xk9m… (16 characters)
+DB_USER=admin
+DB_PASSWORD=[REDACTED]
+```
+
+### 7. Run an agent behind it
+
+`redactd run` needs the agent's command on your PATH. To install Claude Code:
+
+```bash
+brew install --cask claude-code
+```
+
+You can also follow the [Claude Code install instructions](https://code.claude.com/docs/en/setup). `which claude` should then print a path.
+The copy of Claude Code inside the VS Code extension or the desktop app is not on your PATH, so `redactd run claude` cannot start it.
+To guard those, use [global mode](#guard-every-claude-code-session).
+
+Then start the agent through redactd instead of directly:
+
+```bash
+redactd run claude
+```
+
+The first time, redactd loads the model (a few seconds) and opens its menu bar app, a shield in the menu bar. macOS may ask whether
+"redactd" can send notifications; allow it to see a notice for each redaction. Use the agent as usual. In another Terminal
+window, `redactd status` shows what has been checked and redacted.
+
+Codex and OpenCode work the same way: `redactd run codex`, `redactd run opencode`.
+
+### If something goes wrong
+
+| What you see | Why | Fix |
+| --- | --- | --- |
+| `No matching distribution found for transformers>=5` or `requires a different Python` during `pip install` | `.venv` was made with Apple's Python 3.9 | `rm -rf .venv`, then repeat step 3 with `python3.13`. Running `python3.13 -m venv .venv` over an old `.venv` keeps the old Python, so delete it first |
+| `No matching distribution found for onnxruntime` | `.venv` was made with Python 3.15 | as above |
+| `zsh: command not found: redactd` | `~/.local/bin` is not on your PATH, or this Terminal window is older than the change | step 4, then open a new window |
+| `redactd is not set up yet` | `setup` has not run, or did not finish | `redactd setup`. Files it already downloaded are kept |
+| `claude: command not found` | Claude Code is not installed, or not on your PATH | step 7 |
+| `port 8377 is in use by another program` | another program holds redactd's port | `export REDACTD_PORT=8378` (or any free port) before `redactd run` |
+| `could not download tagger-v4-…` | network problem during `setup` | run `redactd setup` again. `--model-from DIR` installs from a copy of the model instead |
+| a line marked `!` in `setup` or `✗` in `doctor` | something in the table above is missing | the fix is printed on the same line |
+
+### Uninstall
+
+```bash
+redactd global off   # only if you turned global mode on
+redactd stop
+rm ~/.local/bin/redactd
+rm -rf ~/Library/Application\ Support/redactd
+```
+
+Then delete the clone. Run `redactd global off` before anything else: while global mode is on, Claude Code cannot reach its
+provider without the guard.
 
 ## Use
 
@@ -274,7 +417,7 @@ The app is built on your Mac by `redactd setup` and needs macOS 13 or newer. If 
 ## Development
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -e .
+python3.13 -m venv .venv && .venv/bin/pip install -e .
 ```
 
 ```bash
