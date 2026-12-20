@@ -257,7 +257,7 @@ Text is guarded by the same guard and model as on a Mac. What Linux does not hav
 | --- | --- |
 | Screenshots | withheld, not redacted (the screenshot reader uses Apple's Vision framework). `--images pass` sends them unchecked |
 | Asking before redacting | not available: there is no menu bar app, so redactd always redacts. `redactd events` lists what was hidden |
-| Global mode | not available: start each agent with `redactd run` |
+| Global mode | works, with a systemd user service in place of the Mac's login item (see below) |
 | Long output | checked on the CPU; `setup` skips the 560 MB of full weights |
 
 Files are kept in `~/.local/share/redactd` (or `$XDG_DATA_HOME/redactd`). The evaluations above ran on macOS; on Linux the
@@ -279,7 +279,7 @@ Screenshots are redacted by default. `redactd start --images withhold` replaces 
 
 ## Guard every Claude Code session
 
-`redactd run claude` guards the one session it starts. To guard every Claude Code session on the Mac, however it is
+`redactd run claude` guards the one session it starts. To guard every Claude Code session on the machine, however it is
 started (a terminal, the desktop app, an editor):
 
 ```bash
@@ -290,9 +290,10 @@ This changes two things, and `redactd global off` undoes both:
 
 - It adds the proxy settings to the `env` block of Claude Code's own settings file, `~/.claude/settings.json`, which
   Claude Code applies to every session. A copy of the file as it was is kept beside it.
-- It adds a login item that starts the guard when you log in and restarts it if it stops.
+- It adds a login item that starts the guard when you log in and restarts it if it stops. On Linux this is a systemd
+  user service, `~/.config/systemd/user/dev.redactd.guard.service`.
 
-The menu bar panel has a switch for the same thing, **Guard every Claude Code session**; it runs these two commands
+On a Mac, the menu bar panel has a switch for the same thing, **Guard every Claude Code session**; it runs these two commands
 for you.
 
 <img src="docs/menu-bar-global.png" width="380" alt="The menu bar panel with the switch Guard every Claude Code session turned on">

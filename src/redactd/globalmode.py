@@ -1,11 +1,11 @@
 """Global mode: every Claude Code session goes through the guard, however it was started.
 
-Two things are changed on this Mac, and `disable` undoes both:
+Two things are changed on this machine, and `disable` undoes both:
 
 - Claude Code's own user settings file gets the proxy variables in its `env` block. Claude Code applies that block to
   every session it starts (terminal, desktop app, editor), so no session needs `redactd run`.
-- A login item (a launchd agent) keeps the guard running, because with those variables set a Claude Code session
-  cannot reach its provider unless the guard is up.
+- A login item keeps the guard running, because with those variables set a Claude Code session cannot reach its
+  provider unless the guard is up. On macOS it is a launchd agent; on Linux, a systemd user service.
 
 Only keys this module set are touched again; a value the user changed afterwards is left alone.
 """
@@ -20,12 +20,15 @@ import sys
 import time
 from pathlib import Path
 
-from redactd import paths
+from redactd import paths, system
 
 LABEL = os.environ.get("REDACTD_LAUNCH_LABEL") or "dev.redactd.guard"
 SETTINGS = Path(os.environ.get("REDACTD_CLAUDE_SETTINGS") or "~/.claude/settings.json").expanduser()
 AGENTS = Path(os.environ.get("REDACTD_LAUNCH_AGENTS") or "~/Library/LaunchAgents").expanduser()
 PLIST = AGENTS / f"{LABEL}.plist"
+UNITS = Path(os.environ.get("REDACTD_SYSTEMD_UNITS")
+             or Path(os.environ.get("XDG_CONFIG_HOME") or "~/.config").expanduser() / "systemd" / "user").expanduser()
+UNIT = UNITS / f"{LABEL}.service"
 STATE = paths.HOME / "global.json"          # what was set, so it can be undone exactly
 BACKUP = SETTINGS.with_name(SETTINGS.name + ".before-redactd")
 
@@ -98,30 +101,77 @@ def plist(command: list[str]) -> bytes:
         "StandardOutPath": str(paths.LOG), "StandardErrorPath": str(paths.LOG), **({"EnvironmentVariables": env} if env else {})})
 
 
-def _launchctl(*args) -> subprocess.CompletedProcess:
-    return subprocess.run(["launchctl", *args], capture_output=True, text=True)
+def _quote(arg: str) -> str:
+    """One argument for a systemd ExecStart= or Environment= line: quoted, with systemd's own % and $ escaped."""
+    return '"' + arg.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
 
 
-def enable(env: dict, command: list[str], launchd: bool = True):
-    """Turn global mode on. `env` is what an agent needs to use the guard; `command` starts the guard."""
+def unit(command: list[str]) -> str:
+    """The systemd user service: start at login, restart if it stops, log where `redactd start` logs."""
+    env = {**{k: v for k, v in os.environ.items() if k.startswith("REDACTD_")}, "REDACTD_HOME": str(paths.HOME)}
+    lines = ["[Unit]", "Description=redactd: keeps secrets out of what coding agents send to their model provider", "",
+             "[Service]", "ExecStart=" + " ".join(_quote(a) for a in command), "Restart=always", "RestartSec=2",
+             *(f"Environment={_quote(f'{k}={v}')}" for k, v in sorted(env.items())),
+             f"StandardOutput=append:{paths.LOG}", f"StandardError=append:{paths.LOG}", "",
+             "[Install]", "WantedBy=default.target", ""]
+    return "\n".join(lines)
+
+
+def service_file() -> Path:
+    """The login item's file: a launchd plist on macOS, a systemd unit on Linux."""
+    return PLIST if system.MAC else UNIT
+
+
+def _run(*command) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(command, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess(command, 1, "", str(e))
+
+
+def _start_service() -> subprocess.CompletedProcess:
+    if system.MAC:
+        domain = f"gui/{os.getuid()}"
+        _run("launchctl", "bootout", f"{domain}/{LABEL}")
+        return _run("launchctl", "bootstrap", domain, str(PLIST))
+    _run("systemctl", "--user", "daemon-reload")
+    return _run("systemctl", "--user", "enable", "--now", UNIT.name)
+
+
+def _stop_service():
+    if system.MAC:
+        _run("launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}")
+    else:
+        _run("systemctl", "--user", "disable", "--now", UNIT.name)
+
+
+def enable(env: dict, command: list[str], service: bool = True):
+    """Turn global mode on. `env` is what an agent needs to use the guard; `command` starts the guard.
+    service=False writes the login item without starting it (for tests)."""
     before = set_claude_env(env)
     STATE.write_text(json.dumps({"env": env, "before": before, "settings": str(SETTINGS), "since": time.time()}))
-    AGENTS.mkdir(parents=True, exist_ok=True)
-    PLIST.write_bytes(plist(command))
-    if launchd:
-        domain = f"gui/{os.getuid()}"
-        _launchctl("bootout", f"{domain}/{LABEL}")
-        r = _launchctl("bootstrap", domain, str(PLIST))
+    path = service_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if system.MAC:
+        path.write_bytes(plist(command))
+    else:
+        path.write_text(unit(command))
+    if service:
+        r = _start_service()
         if r.returncode:
-            disable(launchd=False)
+            disable(service=False)
+            if not system.MAC:
+                _run("systemctl", "--user", "daemon-reload")
             raise SystemExit(f"could not add the login item ({r.stderr.strip() or r.returncode}). Nothing was changed.")
 
 
-def disable(launchd: bool = True):
+def disable(service: bool = True):
     s = state()
-    if launchd:
-        _launchctl("bootout", f"gui/{os.getuid()}/{LABEL}")
-    PLIST.unlink(missing_ok=True)
+    if service:
+        _stop_service()
+    service_file().unlink(missing_ok=True)
+    if service and not system.MAC:
+        _run("systemctl", "--user", "daemon-reload")
     if s:
         unset_claude_env(s.get("env", {}), s.get("before", {}))
     STATE.unlink(missing_ok=True)
@@ -132,7 +182,7 @@ def problems() -> list[str]:
     if not is_on():
         return []
     out, s = [], state()
-    if not PLIST.exists():
+    if not service_file().exists():
         out.append("the login item is gone, so the guard will not start by itself")
     try:
         block = json.loads(SETTINGS.read_text()).get("env", {}) if SETTINGS.exists() else {}

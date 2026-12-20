@@ -9,7 +9,7 @@ from unittest import mock
 from redactd import cli, system
 
 LINUX = dict(MAC=False, LINUX=True, NAME="Linux", MACHINE="this computer", SCREENSHOT_READER=False, MENU_BAR_APP=False,
-             GLOBAL_MODE=False, GPU=False, DEFAULT_IMAGES="withhold")
+             GLOBAL_MODE=True, GPU=False, DEFAULT_IMAGES="withhold", LOGIN_ITEM="a systemd user service")
 
 
 def on_linux():
@@ -39,15 +39,18 @@ class Linux(unittest.TestCase):
             self.assertTrue(cli.asking(argparse.Namespace(no_ask=False)))
             self.assertFalse(cli.asking(argparse.Namespace(no_ask=True)))
 
-    def test_mac_only_commands_say_so_and_change_nothing(self):
-        with on_linux(), mock.patch("redactd.globalmode.enable") as enable:
-            with self.assertRaises(SystemExit) as e:
-                cli.main(["global", "on"])
-            self.assertIn("not available on Linux", str(e.exception))
-            enable.assert_not_called()
+    def test_the_menu_bar_app_command_says_so(self):
+        with on_linux(), mock.patch("subprocess.run") as run:
             with self.assertRaises(SystemExit) as e:
                 cli.main(["ui"])
             self.assertIn("redactd events", str(e.exception))
+            run.assert_not_called()
+
+    def test_global_mode_refuses_to_redact_screenshots_before_changing_anything(self):
+        with on_linux(), mock.patch.object(cli, "need_setup"), mock.patch("redactd.globalmode.enable") as enable:
+            with self.assertRaises(SystemExit):
+                cli.main(["global", "on", "--images", "redact"])
+            enable.assert_not_called()
 
     def test_the_app_and_the_screenshot_reader_are_never_built(self):
         from redactd.proxy.imageguard import build_helper
