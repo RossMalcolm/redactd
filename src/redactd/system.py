@@ -1,10 +1,11 @@
 """What this operating system can do, in one place. Everything else asks here instead of checking `sys.platform`.
 
-macOS has everything. On Linux, text is guarded by the same guard, and three parts are not there yet:
+macOS has everything. On Linux, text is guarded by the same guard, and two parts are not there yet:
 
 - the screenshot reader (it uses Apple's Vision framework), so screenshots are withheld by default;
-- the menu bar app, so redactd redacts without asking first and `redactd ui` does not work;
-- global mode (it uses a launchd login item).
+- the menu bar app, so redactd redacts without asking first and `redactd ui` does not work.
+
+Global mode keeps the guard running with a launchd login item on macOS and a systemd user service on Linux.
 
 Long output is checked on the Apple GPU on a Mac with Apple silicon, and on the CPU everywhere else.
 """
@@ -19,10 +20,11 @@ MAC = sys.platform == "darwin"
 LINUX = sys.platform.startswith("linux")
 NAME = "macOS" if MAC else "Linux" if LINUX else sys.platform
 MACHINE = "this Mac" if MAC else "this computer"   # for messages
+LOGIN_ITEM = "a login item" if MAC else "a systemd user service"
 
 SCREENSHOT_READER = MAC    # Apple's Vision framework reads the text in screenshots
 MENU_BAR_APP = MAC         # shows what was hidden, and the question before redacting
-GLOBAL_MODE = MAC          # launchd login item
+GLOBAL_MODE = MAC or LINUX # a launchd login item, or a systemd user service
 GPU = MAC                  # long output on the Apple GPU; there is no other GPU path yet
 GPU_NAME = "Apple GPU"
 DEFAULT_IMAGES = "redact" if SCREENSHOT_READER else "withhold"
