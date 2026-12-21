@@ -16,9 +16,10 @@ class GlobalMode(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         d = Path(self.dir.name)
         self.old = {k: os.environ.get(k) for k in ("REDACTD_HOME", "REDACTD_CLAUDE_SETTINGS", "REDACTD_LAUNCH_AGENTS",
-                                                  "REDACTD_SYSTEMD_UNITS")}
+                                                  "REDACTD_SYSTEMD_UNITS", "REDACTD_AUTOSTART")}
         os.environ.update(REDACTD_HOME=str(d / "home"), REDACTD_CLAUDE_SETTINGS=str(d / "claude" / "settings.json"),
-                          REDACTD_LAUNCH_AGENTS=str(d / "agents"), REDACTD_SYSTEMD_UNITS=str(d / "units"))
+                          REDACTD_LAUNCH_AGENTS=str(d / "agents"), REDACTD_SYSTEMD_UNITS=str(d / "units"),
+                          REDACTD_AUTOSTART=str(d / "autostart"))
         (d / "home").mkdir()
         from redactd import globalmode, paths
         importlib.reload(paths)
@@ -65,6 +66,23 @@ class GlobalMode(unittest.TestCase):
         self.assertIn("Restart=always", unit)
         self.assertIn("WantedBy=default.target", unit)
         self.assertIn(f'Environment="REDACTD_HOME={self.dir.name}/home"', unit)   # the service finds the same files
+
+    def test_linux_opens_the_tray_app_at_login_while_global_mode_is_on(self):
+        g = self.g
+        with self.on(False), mock.patch("redactd.system.MENU_BAR_APP", True):
+            g.enable(ENV, ["x"], service=False)
+            entry = g.AUTOSTART.read_text()
+            self.assertIn("redactd.ui.tray", entry)
+            self.assertIn(f'"REDACTD_HOME={self.dir.name}/home"', entry)
+            g.disable(service=False)
+        self.assertFalse(g.AUTOSTART.exists())
+
+    def test_no_autostart_entry_without_the_tray_app(self):
+        g = self.g
+        with self.on(False), mock.patch("redactd.system.MENU_BAR_APP", False):
+            g.enable(ENV, ["x"], service=False)
+            self.assertFalse(g.AUTOSTART.exists())
+            g.disable(service=False)
 
     def test_systemd_unit_escapes_what_systemd_would_expand(self):
         line = self.g.unit(["/opt/my env/python", 'say "hi"', "100%", "$HOME", "back\\slash"]).splitlines()

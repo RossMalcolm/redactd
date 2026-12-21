@@ -113,9 +113,15 @@ Text is guarded by the same guard and model as on a Mac. What Linux does not hav
 | | On Linux |
 | --- | --- |
 | Screenshots | withheld, not redacted (the screenshot reader uses Apple's Vision framework). `--images pass` sends them unchecked |
-| Asking before redacting | not available: there is no menu bar app, so redactd always redacts. `redactd events` lists what was hidden |
+| Asking before redacting, and the list of what was hidden | a system tray app (`redactd ui`) instead of the menu bar app; see below |
 | Global mode | works, with a systemd user service in place of the Mac's login item (see below) |
 | Long output | checked on the CPU; `setup` skips the 560 MB of full weights |
+
+The tray app does what the menu bar app does: a notification for each redaction, the list with Reveal, the question
+before redacting, the switch for global mode and the settings for each kind. It is written in Python with Qt
+(PySide6, installed with redactd on Linux), and needs a desktop with a system tray: KDE Plasma has one; GNOME needs the
+AppIndicator extension. Without a tray redactd still works, and redacts without asking. While global mode is on, an
+autostart entry opens the tray app when you log in.
 
 Files are kept in `~/.local/share/redactd` (or `$XDG_DATA_HOME/redactd`). The evaluations above ran on macOS; on Linux the
 text guard has unit tests and a manual check through the proxy, not an evaluation.
@@ -309,6 +315,7 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 | `src/redactd/daemon.py` | The background process: a local proxy (mitmproxy) with the guard inside it |
 | `src/redactd/guard/` | Guard v4: the model runner, format rules, hash filter and hex rule |
 | `src/redactd/proxy/redact.py` | Finds tool results in Anthropic and OpenAI requests and rewrites them |
+| `src/redactd/ui/RedactdBar.swift`, `src/redactd/ui/tray.py` | The menu bar app (macOS) and the tray app (Linux); both read the guard's socket (`events.py`) |
 | `src/redactd/proxy/imageguard.py`, `imgguard.swift` | The screenshot reader and painter (Apple's Vision framework) |
 
 `REDACTD_HOME` and `REDACTD_PORT` change where files are kept and which port is used.

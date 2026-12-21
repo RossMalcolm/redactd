@@ -39,12 +39,24 @@ class Linux(unittest.TestCase):
             self.assertTrue(cli.asking(argparse.Namespace(no_ask=False)))
             self.assertFalse(cli.asking(argparse.Namespace(no_ask=True)))
 
-    def test_the_menu_bar_app_command_says_so(self):
+    def test_without_pyside6_the_tray_command_says_how_to_fix_it(self):
         with on_linux(), mock.patch("subprocess.run") as run:
             with self.assertRaises(SystemExit) as e:
                 cli.main(["ui"])
+            self.assertIn("PySide6", str(e.exception))
             self.assertIn("redactd events", str(e.exception))
             run.assert_not_called()
+
+    def test_with_pyside6_the_tray_app_is_started_in_the_background(self):
+        with on_linux(), mock.patch.object(system, "MENU_BAR_APP", True), mock.patch("subprocess.Popen") as popen:
+            system.open_app(Path("/unused"), Path("/run/ui.sock"))
+        command = popen.call_args.args[0]
+        self.assertEqual(command[1:], ["-m", "redactd.ui.tray", "/run/ui.sock"])
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
+
+    def test_with_pyside6_it_asks_before_redacting(self):
+        with on_linux(), mock.patch.object(system, "MENU_BAR_APP", True):
+            self.assertTrue(cli.asking(argparse.Namespace(no_ask=False)))
 
     def test_global_mode_refuses_to_redact_screenshots_before_changing_anything(self):
         with on_linux(), mock.patch.object(cli, "need_setup"), mock.patch("redactd.globalmode.enable") as enable:

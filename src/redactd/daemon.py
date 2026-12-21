@@ -173,7 +173,7 @@ async def serve(port: int, images: str, gpu: bool | None, ask: float = 0, open_a
         loop.add_signal_handler(sig, master.shutdown)
     ui = await events.serve(paths.SOCK, {"version": __version__, "port": port, "screenshots": images, "ask": bool(ask)})
     print(f"redactd {__version__} listening on 127.0.0.1:{port}, screenshots: {images}", flush=True)
-    if open_app and system.MENU_BAR_APP and paths.APP.exists():   # started at login, with nobody to run `redactd ui`
+    if open_app and system.MAC and paths.APP.exists():   # started at login, with nobody to run `redactd ui` (Linux: autostart)
         system.open_app(paths.APP, paths.SOCK, wait=False)
     try:
         await master.run()
