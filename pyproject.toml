@@ -19,6 +19,8 @@ dependencies = [
     "certifi",
     # Long tool output runs on the Apple GPU. PyTorch has no wheels for Intel Macs; there the guard stays on the CPU.
     "torch>=2.6; platform_machine == 'arm64'",
+    # The tray app on Linux (the Mac's menu bar app is Swift, built on the Mac).
+    "PySide6-Essentials>=6.7; sys_platform == 'linux'",
 ]
 
 [project.optional-dependencies]

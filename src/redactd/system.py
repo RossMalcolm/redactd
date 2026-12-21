@@ -1,9 +1,10 @@
 """What this operating system can do, in one place. Everything else asks here instead of checking `sys.platform`.
 
-macOS has everything. On Linux, text is guarded by the same guard, and two parts are not there yet:
+macOS has everything. On Linux, text is guarded by the same guard, and the screenshot reader is not there yet (it
+uses Apple's Vision framework), so screenshots are withheld by default.
 
-- the screenshot reader (it uses Apple's Vision framework), so screenshots are withheld by default;
-- the menu bar app, so redactd redacts without asking first and `redactd ui` does not work.
+The app that shows what was hidden and asks before redacting is a menu bar app on macOS (Swift, built on the Mac) and
+a system tray app on Linux (Python and Qt, redactd.ui.tray). Both read the same socket.
 
 Global mode keeps the guard running with a launchd login item on macOS and a systemd user service on Linux.
 
@@ -11,6 +12,7 @@ Long output is checked on the Apple GPU on a Mac with Apple silicon, and on the 
 """
 from __future__ import annotations
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -21,9 +23,12 @@ LINUX = sys.platform.startswith("linux")
 NAME = "macOS" if MAC else "Linux" if LINUX else sys.platform
 MACHINE = "this Mac" if MAC else "this computer"   # for messages
 LOGIN_ITEM = "a login item" if MAC else "a systemd user service"
+APP_NAME = "the menu bar app" if MAC else "the tray app"
+APP_PLACE = "the menu bar" if MAC else "the system tray"
+TRAY_FIX = "install PySide6 in redactd's environment (`pip install PySide6-Essentials`), then run `redactd ui`"
 
 SCREENSHOT_READER = MAC    # Apple's Vision framework reads the text in screenshots
-MENU_BAR_APP = MAC         # shows what was hidden, and the question before redacting
+MENU_BAR_APP = MAC or (LINUX and importlib.util.find_spec("PySide6") is not None)   # shows what was hidden, and asks
 GLOBAL_MODE = MAC or LINUX # a launchd login item, or a systemd user service
 GPU = MAC                  # long output on the Apple GPU; there is no other GPU path yet
 GPU_NAME = "Apple GPU"
@@ -42,9 +47,14 @@ def gpu_device(torch) -> str | None:
 
 
 def open_app(app: Path, sock: Path, *, wait: bool = True):
-    """Open the menu bar app in the background. Raises OSError where there is none."""
+    """Open the menu bar app (macOS) or tray app (Linux) in the background. Raises OSError where there is none.
+    Opening it again when it is already open does nothing: macOS keeps one copy, and the tray app holds a lock."""
     if not MENU_BAR_APP:
-        raise OSError(f"the menu bar app is not available on {NAME} yet")
+        raise OSError(f"{APP_NAME} is not available on {NAME}" + ("; to fix: " + TRAY_FIX if LINUX else ""))
+    if LINUX:
+        subprocess.Popen([sys.executable, "-m", "redactd.ui.tray", str(sock)], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return
     command = ["open", "-g", str(app), "--args", str(sock)]
     if wait:
         subprocess.run(command, check=True, capture_output=True)

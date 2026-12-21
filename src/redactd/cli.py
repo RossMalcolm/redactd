@@ -3,7 +3,7 @@
     redactd setup               download the model, make a local certificate, build the screenshot reader
     redactd run claude          start the guard if needed, then start the agent behind it
     redactd status              is it running, and what has it redacted
-    redactd ui                  open the menu bar app: a notice for each redaction, and what was hidden
+    redactd ui                  open the menu bar or tray app: a notice for each redaction, and what was hidden
     redactd events              list what was hidden since the guard started
     redactd stop                stop the background process
     redactd doctor              check the installation
@@ -55,8 +55,7 @@ def apple_tools() -> bool:
     return r.returncode == 0 and Path(r.stdout.strip()).exists()
 
 
-LINUX_LIMITS = ("on Linux, text is guarded by the same guard as on a Mac, but screenshots are withheld instead of redacted, "
-                "redactd redacts without asking you first (there is no menu bar app yet), "
+LINUX_LIMITS = ("on Linux, text is guarded by the same guard as on a Mac, but screenshots are withheld instead of redacted "
                 "and long output is checked on the CPU")
 
 
@@ -66,6 +65,9 @@ def missing() -> list[tuple[str, str]]:
     out = []
     if system.LINUX:
         out.append(("the parts that need macOS", LINUX_LIMITS))
+        if not system.MENU_BAR_APP:
+            out.append(("PySide6", "without it there is no tray app, so redactd redacts without asking you first and "
+                                   "`redactd ui` does not work. To fix: " + system.TRAY_FIX))
     elif not system.MAC:
         out.append(("macOS", f"redactd is built for macOS and Linux, not {system.NAME}; it may not work here"))
     elif platform.machine() != "arm64":
@@ -117,7 +119,9 @@ def make_certificate():
 
 
 def build_reason(e: Exception) -> str:
-    """Why a Swift build failed, in a line the user can act on."""
+    """Why a Swift build failed (or, on Linux, why the tray app could not start), in a line the user can act on."""
+    if system.LINUX:
+        return f"To fix: {system.TRAY_FIX}." if not system.MENU_BAR_APP else f"({e})"
     if not apple_tools():
         return "To fix: " + TOOLS_FIX + "."
     detail = (getattr(e, "stderr", None) or str(e)).strip().splitlines()
@@ -167,6 +171,9 @@ def setup(args) -> int:
             say("✓", "menu bar app built (open it with `redactd ui`)")
         except (OSError, subprocess.CalledProcessError) as e:
             say("!", "menu bar app not built, so redactd redacts without asking you first and `redactd ui` does not work. " + (build_reason(e) if apple_tools() else "It needs Apple's command line tools (above)."))
+    elif system.LINUX:
+        say("!" if not system.MENU_BAR_APP else "✓", "tray app ready (open it with `redactd ui`)" if system.MENU_BAR_APP
+            else "tray app not available, so redactd redacts without asking you first. To fix: " + system.TRAY_FIX)
     print("Ready. Start an agent with:  redactd run claude" if not lacking else
           "Ready, with the limits marked ! above. Start an agent with:  redactd run claude")
     return 0
@@ -215,7 +222,7 @@ def open_app():
         from redactd.ui.build import build_app
         system.open_app(build_app(), paths.SOCK)
     except (OSError, subprocess.CalledProcessError) as e:
-        print("redactd could not open its menu bar app, so it will redact without asking you first. " + build_reason(e), file=sys.stderr)
+        print(f"redactd could not open {system.APP_NAME}, so it will redact without asking you first. " + build_reason(e), file=sys.stderr)
 
 
 def images_setting(args) -> str:
@@ -309,7 +316,7 @@ def status(args) -> int:
     from redactd import globalmode
     rows = [("global mode", "on: every Claude Code session is guarded, and the guard starts at login" if globalmode.is_on()
              else "off: only agents started with `redactd run`"),
-            ("asks before redacting", "yes (in the menu bar app; redacts if you do not answer)" if s.get("ask") else "no"),
+            ("asks before redacting", f"yes (in {system.APP_NAME}; redacts if you do not answer)" if s.get("ask") else "no"),
             ("screenshot setting", s.get("screenshots")), ("long output checked on", s.get("long_output", "CPU")),
             ("requests with tool output", f"{s.get('requests', 0)} (last {ago(s.get('last'))})"),
             ("tool outputs checked", s.get("strings", 0)), ("tool outputs redacted", s.get("redacted", 0)),
@@ -399,6 +406,8 @@ def global_(args) -> int:
         g.disable()
         raise SystemExit(f"\nthe guard did not start, so global mode was turned off again. See {paths.LOG}")
     print(" ready", file=sys.stderr)
+    if system.LINUX and asking(args):   # on a Mac the login item opens the app; on Linux it opens at the next login
+        open_app()
     print(f"Global mode is on.\n"
           f"  - {g.SETTINGS} now points Claude Code at the guard (a copy of the file as it was: {g.BACKUP.name}).\n"
           f"  - {system.LOGIN_ITEM[0].upper() + system.LOGIN_ITEM[1:]} ({g.service_file()}) keeps the guard running and restarts it if it stops.\n"
@@ -486,14 +495,15 @@ def pii_(args) -> int:
 def ui(args) -> int:
     """Open the menu bar app. It shows redactions from the running guard and waits for one if none is running."""
     if not system.MENU_BAR_APP:
-        raise SystemExit(system.not_here("The menu bar app") + " `redactd events` lists what was hidden.")
+        raise SystemExit(f"{system.APP_NAME[0].upper() + system.APP_NAME[1:]} is not available. "
+                         + (f"To fix: {system.TRAY_FIX}. " if system.LINUX else "") + "`redactd events` lists what was hidden.")
     from redactd.ui.build import build_app
     try:
         app = build_app()
     except (OSError, subprocess.CalledProcessError) as e:
-        raise SystemExit("could not build the menu bar app. " + build_reason(e))
+        raise SystemExit(f"could not build {system.APP_NAME}. " + build_reason(e))
     system.open_app(app, paths.SOCK)
-    print("redactd is in the menu bar (a shield icon). Quit it from its own panel.")
+    print(f"redactd is in {system.APP_PLACE} (a shield icon). Quit it from its own panel.")
     return 0
 
 
@@ -552,7 +562,9 @@ def doctor(args) -> int:
             if name != "Apple's command line tools":
                 checks.append((name, False, cost))
         checks.append(gpu_check())
-    elif not system.LINUX:
+    elif system.LINUX:
+        checks.append(("tray app", system.MENU_BAR_APP, system.TRAY_FIX + "; until then redactd redacts without asking you first"))
+    else:
         checks.append(("operating system", False, f"redactd is built for macOS and Linux, not {system.NAME}"))
     from redactd import globalmode
     if globalmode.is_on():
@@ -605,7 +617,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("status", help="is it running, and what has it redacted")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=status)
-    sub.add_parser("ui", help="open the menu bar app").set_defaults(fn=ui)
+    sub.add_parser("ui", help="open the menu bar app (macOS) or tray app (Linux)").set_defaults(fn=ui)
     p = sub.add_parser("events", help="list what was hidden since the guard started")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=events)
