@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -55,8 +56,7 @@ def apple_tools() -> bool:
     return r.returncode == 0 and Path(r.stdout.strip()).exists()
 
 
-LINUX_LIMITS = ("on Linux, text is guarded by the same guard as on a Mac, but screenshots are withheld instead of redacted "
-                "and long output is checked on the CPU")
+LINUX_LIMITS = ("on Linux, text is guarded by the same guard as on a Mac, but screenshots are withheld instead of redacted")
 
 
 def missing() -> list[tuple[str, str]]:
@@ -150,11 +150,15 @@ def setup(args) -> int:
         say("✓", "full weights already there")
     elif args.small:
         say("·", "full weights skipped: long output will be checked on the CPU, which is several times slower")
+    elif system.LINUX and not args.model_from and importlib.util.find_spec("torch") is None:
+        say("·", "full weights skipped: they need PyTorch, which is not installed. Without them long output is checked on "
+                 "the CPU (several times slower), and on processors where the 8-bit model misses secrets (x86 without "
+                 "VNNI, such as many AMD Ryzen and older Intel chips) nothing better is available. To fix: " + system.GPU_FIX)
     elif not system.GPU and not args.model_from:
-        say("·", f"full weights skipped: they are only used on the Apple GPU, and long output is checked on the CPU on {system.NAME}")
+        say("·", f"full weights skipped: they are only used on a GPU, and long output is checked on the CPU on {system.NAME}")
     elif not args.model_from:
         fetch("tagger-v4-weights.tar.gz")
-        say("✓", "full weights downloaded and checked (long output runs on the Apple GPU)")
+        say("✓", f"full weights downloaded and checked (long output runs on the {system.GPU_NAME})")
     make_certificate()
     say("✓", "local certificate ready (it is not added to your " + ("keychain)" if system.MAC else "system's trusted certificates)"))
     if system.SCREENSHOT_READER:
@@ -164,7 +168,7 @@ def setup(args) -> int:
             say("✓", "screenshot reader built")
         except (OSError, subprocess.CalledProcessError) as e:
             say("!", "screenshot reader not built, so screenshots are withheld instead of redacted. " + (build_reason(e) if apple_tools() else "It needs Apple's command line tools (above)."))
-    if system.MENU_BAR_APP:
+    if system.MENU_BAR_APP and system.MAC:
         try:
             from redactd.ui.build import build_app
             build_app()
@@ -317,7 +321,8 @@ def status(args) -> int:
     rows = [("global mode", "on: every Claude Code session is guarded, and the guard starts at login" if globalmode.is_on()
              else "off: only agents started with `redactd run`"),
             ("asks before redacting", f"yes (in {system.APP_NAME}; redacts if you do not answer)" if s.get("ask") else "no"),
-            ("screenshot setting", s.get("screenshots")), ("long output checked on", s.get("long_output", "CPU")),
+            ("screenshot setting", s.get("screenshots")), ("short output checked on", s.get("short_output", "CPU (8-bit)")),
+            ("long output checked on", s.get("long_output", "CPU")),
             ("requests with tool output", f"{s.get('requests', 0)} (last {ago(s.get('last'))})"),
             ("tool outputs checked", s.get("strings", 0)), ("tool outputs redacted", s.get("redacted", 0)),
             ("personal values replaced", s.get("pii", 0)), ("put back in replies", s.get("restored", 0)),
@@ -533,16 +538,17 @@ def events(args) -> int:
 
 
 def gpu_check() -> tuple[str, bool, str]:
-    """Long output is several times faster on the Apple GPU; without it the guard still works, on the CPU."""
+    """Long output is several times faster on a GPU; without it the guard still works, on the CPU."""
     import importlib.util
-    name = "long output on the Apple GPU"
+    name = f"long output on the {system.GPU_NAME}"
     if not (paths.MODEL / "model.safetensors").exists():
         return name, False, "full weights missing, so long output is checked on the CPU (slower); run `redactd setup`"
     if importlib.util.find_spec("torch") is None:
-        return name, False, "PyTorch is not installed, so long output is checked on the CPU (slower)"
+        return name, False, "PyTorch is not installed, so long output is checked on the CPU (slower)" + (
+            "; to fix: " + system.GPU_FIX if system.LINUX else "")
     s = stats() if pid() else {}
-    if s.get("long_output", "Apple GPU") != "Apple GPU":
-        return name, False, "the running guard is using the CPU for long output (started with --cpu, or no Apple GPU)"
+    if s.get("long_output", system.GPU_NAME) != system.GPU_NAME:
+        return name, False, f"the running guard is using the CPU for long output (started with --cpu, or no {system.GPU_NAME})"
     return name, True, ""
 
 
@@ -563,6 +569,7 @@ def doctor(args) -> int:
                 checks.append((name, False, cost))
         checks.append(gpu_check())
     elif system.LINUX:
+        checks.append(gpu_check())
         checks.append(("tray app", system.MENU_BAR_APP, system.TRAY_FIX + "; until then redactd redacts without asking you first"))
     else:
         checks.append(("operating system", False, f"redactd is built for macOS and Linux, not {system.NAME}"))
@@ -571,6 +578,10 @@ def doctor(args) -> int:
         wrong = globalmode.problems()
         checks.append(("global mode", not wrong, "; ".join(wrong) + ". Run `redactd global off`, then `redactd global on`"))
     n = pid()
+    if n and stats().get("weak"):
+        checks.append(("short output checked reliably", False, "the 8-bit model misses secrets on this processor, and the full "
+                       "model needs PyTorch and the full weights: " + (system.GPU_FIX or "install PyTorch, then run `redactd setup`")
+                       + "; then restart the guard"))
     checks.append(("background process", bool(n) and listening(port()), "not running; `redactd run` starts it"))
     if n:
         s = stats()
@@ -578,7 +589,7 @@ def doctor(args) -> int:
     bad = 0
     for name, ok, fix in checks:
         say("✓" if ok else "✗", name if ok else f"{name}: {fix}")
-        bad += not ok and name not in ("background process", "long output on the Apple GPU", "an Apple-silicon Mac", "macOS 13 or newer")
+        bad += not ok and name not in ("background process", f"long output on the {system.GPU_NAME}", "an Apple-silicon Mac", "macOS 13 or newer")
     found = [a for a in ("claude", "codex", "opencode") if shutil.which(a)]
     say("·", "agents found: " + (", ".join(found) or "none of claude, codex, opencode"))
     if system.LINUX:

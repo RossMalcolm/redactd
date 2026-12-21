@@ -8,7 +8,8 @@ a system tray app on Linux (Python and Qt, redactd.ui.tray). Both read the same 
 
 Global mode keeps the guard running with a launchd login item on macOS and a systemd user service on Linux.
 
-Long output is checked on the Apple GPU on a Mac with Apple silicon, and on the CPU everywhere else.
+Long output is checked on a GPU when there is one PyTorch can use: the Apple GPU on a Mac with Apple silicon, an NVIDIA
+GPU (CUDA) on Linux. Everywhere else, and on Linux without the optional `redactd[gpu]` install, it is checked on the CPU.
 """
 from __future__ import annotations
 
@@ -30,8 +31,10 @@ TRAY_FIX = "install PySide6 in redactd's environment (`pip install PySide6-Essen
 SCREENSHOT_READER = MAC    # Apple's Vision framework reads the text in screenshots
 MENU_BAR_APP = MAC or (LINUX and importlib.util.find_spec("PySide6") is not None)   # shows what was hidden, and asks
 GLOBAL_MODE = MAC or LINUX # a launchd login item, or a systemd user service
-GPU = MAC                  # long output on the Apple GPU; there is no other GPU path yet
-GPU_NAME = "Apple GPU"
+GPU = MAC or LINUX         # a GPU path exists here: Apple GPU (mps) or NVIDIA GPU (cuda), if PyTorch can use it
+GPU_NAME = "Apple GPU" if MAC else "NVIDIA GPU"
+GPU_FIX = ("install PyTorch in redactd's environment (`pip install 'redactd[gpu]'`, a few GB), then run `redactd setup` "
+           "for the full weights" if LINUX else "")
 DEFAULT_IMAGES = "redact" if SCREENSHOT_READER else "withhold"
 
 
@@ -43,7 +46,22 @@ def default_home() -> Path:
 
 def gpu_device(torch) -> str | None:
     """The PyTorch device for long output, or None to stay on the CPU."""
-    return "mps" if GPU and torch.backends.mps.is_available() else None
+    if not GPU:
+        return None
+    if MAC:
+        return "mps" if torch.backends.mps.is_available() else None
+    return "cuda" if torch.cuda.is_available() else None
+
+
+def gpu_usable() -> bool:
+    """Is there a GPU that PyTorch can use here? Imports PyTorch, so it takes a second or two."""
+    if not GPU or importlib.util.find_spec("torch") is None:
+        return False
+    try:
+        import torch
+    except ImportError:
+        return False
+    return gpu_device(torch) is not None
 
 
 def open_app(app: Path, sock: Path, *, wait: bool = True):

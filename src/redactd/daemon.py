@@ -25,8 +25,10 @@ COUNTED = ("strings", "redacted", "pii", "restored", "images", "images_redacted"
 
 
 class Stats:
-    def __init__(self, port: int, images: str, long_output: str = "CPU", ask: bool = False):
+    def __init__(self, port: int, images: str, long_output: str = "CPU", ask: bool = False, short_output: str = "CPU (8-bit)",
+                 weak: bool = False):
         self.data = {"version": __version__, "pid": os.getpid(), "port": port, "screenshots": images, "long_output": long_output, "ask": ask,
+                     "short_output": short_output, "weak": weak,
                      "started": time.time(),
                      "last": None, "requests": 0, "errors": 0, **{k: 0 for k in COUNTED}}
         self.write()
@@ -165,7 +167,8 @@ async def serve(port: int, images: str, gpu: bool | None, ask: float = 0, open_a
     if os.environ.get("REDACTD_UPSTREAM"):     # send everything on through another proxy (a company proxy, or a capture proxy in tests)
         master.options.update(mode=[f"upstream:{os.environ['REDACTD_UPSTREAM']}"],
                               **({"ssl_verify_upstream_trusted_ca": os.environ["REDACTD_UPSTREAM_CA"]} if os.environ.get("REDACTD_UPSTREAM_CA") else {}))
-    stats = Stats(port, images, getattr(guard, "long_output", "CPU"), bool(ask))
+    stats = Stats(port, images, getattr(guard, "long_output", "CPU"), bool(ask), getattr(guard, "short_output", "CPU (8-bit)"),
+                  getattr(guard, "weak", False))
     stats.write()
     master.addons.add(Guard(redactor, stats))
     loop = asyncio.get_running_loop()
