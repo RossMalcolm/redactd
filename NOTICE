@@ -6,3 +6,8 @@ ModernBERT-base (https://huggingface.co/answerdotai/ModernBERT-base),
 copyright Answer.AI and its contributors, licensed under the Apache License,
 Version 2.0. The tokenizer files in the release are ModernBERT-base's,
 unchanged.
+
+On Linux, the screenshot reader uses RapidOCR (https://github.com/RapidAI/RapidOCR) and the PP-OCRv6 text detection
+and recognition models that `redactd setup` downloads, from PaddleOCR (https://github.com/PaddlePaddle/PaddleOCR),
+copyright PaddlePaddle Authors, as converted to ONNX by RapidAI. Both are licensed under the Apache License,
+Version 2.0. The models are used unchanged.

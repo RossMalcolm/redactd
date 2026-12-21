@@ -1,7 +1,8 @@
 """What this operating system can do, in one place. Everything else asks here instead of checking `sys.platform`.
 
-macOS has everything. On Linux, text is guarded by the same guard, and the screenshot reader is not there yet (it
-uses Apple's Vision framework), so screenshots are withheld by default.
+The screenshot reader reads the text in screenshots on the device, so the lines holding a secret can be painted over:
+Apple's Vision framework on macOS (a Swift helper built on the Mac), RapidOCR on Linux (Python, with models that
+`redactd setup` downloads). Without it screenshots are withheld instead.
 
 The app that shows what was hidden and asks before redacting is a menu bar app on macOS (Swift, built on the Mac) and
 a system tray app on Linux (Python and Qt, redactd.ui.tray). Both read the same socket.
@@ -27,9 +28,11 @@ MACHINE = "this Mac" if MAC else "this computer"   # for messages
 LOGIN_ITEM = "a login item" if MAC else "a systemd user service"
 APP_NAME = "the menu bar app" if MAC else "the tray app"
 APP_PLACE = "the menu bar" if MAC else "the system tray"
+READER_FIX = "install RapidOCR in redactd's environment (`pip install rapidocr pillow`), then run `redactd setup`"
 TRAY_FIX = "install PySide6 in redactd's environment (`pip install PySide6-Essentials`), then run `redactd ui`"
 
-SCREENSHOT_READER = MAC    # Apple's Vision framework reads the text in screenshots
+# Reads the text in screenshots: Apple's Vision framework, or RapidOCR and Pillow (installed with redactd on Linux)
+SCREENSHOT_READER = MAC or (LINUX and all(importlib.util.find_spec(m) is not None for m in ("rapidocr", "PIL")))
 MENU_BAR_APP = MAC or (LINUX and importlib.util.find_spec("PySide6") is not None)   # shows what was hidden, and asks
 GLOBAL_MODE = MAC or LINUX # a launchd login item, or a systemd user service
 GPU = MAC or LINUX         # a GPU path exists here: Apple GPU (mps) or NVIDIA GPU (cuda), if PyTorch can use it

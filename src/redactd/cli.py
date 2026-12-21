@@ -56,7 +56,7 @@ def apple_tools() -> bool:
     return r.returncode == 0 and Path(r.stdout.strip()).exists()
 
 
-LINUX_LIMITS = ("on Linux, text is guarded by the same guard as on a Mac, but screenshots are withheld instead of redacted")
+READER_COST = "without it screenshots are withheld instead of redacted. Text is still redacted"
 
 
 def missing() -> list[tuple[str, str]]:
@@ -64,7 +64,8 @@ def missing() -> list[tuple[str, str]]:
     import platform
     out = []
     if system.LINUX:
-        out.append(("the parts that need macOS", LINUX_LIMITS))
+        if not system.SCREENSHOT_READER:
+            out.append(("RapidOCR", f"{READER_COST}. To fix: {system.READER_FIX}"))
         if not system.MENU_BAR_APP:
             out.append(("PySide6", "without it there is no tray app, so redactd redacts without asking you first and "
                                    "`redactd ui` does not work. To fix: " + system.TRAY_FIX))
@@ -81,18 +82,17 @@ def missing() -> list[tuple[str, str]]:
     return out
 
 
-def fetch(name: str):
-    """Download one model archive, check its SHA-256, and unpack it."""
-    want, mb = ARCHIVES[name]
-    target = paths.MODEL.parent / name
+def download(url: str, target: Path, want: str, mb: int, retry: str):
+    """Download one file to `target`, showing progress, and keep it only if its SHA-256 is `want`."""
+    name = target.name
     target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(name + ".part")
     digest, done = hashlib.sha256(), 0
     try:
-        r = urllib.request.urlopen(RELEASE + name, timeout=60)
+        r = urllib.request.urlopen(url, timeout=60)
     except OSError as e:
-        raise SystemExit(f"could not download {name} ({mb} MB) from {RELEASE}: {e}\nCheck your connection and run `redactd setup` again; "
-                         "what is already downloaded is kept. `--model-from DIR` installs from a copy instead.")
-    with r, target.open("wb") as f:
+        raise SystemExit(f"could not download {name} ({mb} MB) from {url.rsplit('/', 1)[0]}/: {e}\n{retry}")
+    with r, partial.open("wb") as f:
         total = int(r.headers.get("content-length") or mb * 1_000_000)
         while chunk := r.read(1 << 20):
             f.write(chunk)
@@ -101,11 +101,54 @@ def fetch(name: str):
             print(f"\r    {name}: {100 * done // total}% of {total // 1_000_000} MB", end="", flush=True)
     print()
     if digest.hexdigest() != want:
-        target.unlink()
+        partial.unlink()
         raise SystemExit(f"{name}: checksum does not match, nothing was installed")
+    partial.replace(target)
+
+
+def fetch(name: str):
+    """Download one model archive, check its SHA-256, and unpack it."""
+    want, mb = ARCHIVES[name]
+    target = paths.MODEL.parent / name
+    download(RELEASE + name, target, want, mb, "Check your connection and run `redactd setup` again; what is already "
+             "downloaded is kept. `--model-from DIR` installs from a copy instead.")
     with tarfile.open(target) as t:
         t.extractall(paths.MODEL.parent, filter="data")
     target.unlink()
+
+
+def fetch_ocr_models() -> int:
+    """Linux: download the screenshot reader's models that are not there yet. Returns how many were downloaded."""
+    from redactd.proxy.imageguard import ocr_models_missing
+    from redactd.proxy.imgguard_linux import MODELS
+    todo = ocr_models_missing()
+    for name in todo:
+        url, want, mb = MODELS[name]
+        download(url, paths.OCR / name, want, mb, "Check your connection and run `redactd setup` again; until then "
+                 "screenshots are withheld instead of redacted.")
+    return len(todo)
+
+
+READER_CHECK = "redactd check 7Q2K9"
+
+
+def reader_works() -> bool:
+    """Does the screenshot reader read a line of text? Renders one with Pillow and reads it back."""
+    import tempfile
+    from PIL import Image, ImageDraw, ImageFont
+    from redactd.proxy.imageguard import ImageGuard
+    g = ImageGuard(lambda texts: [[] for _ in texts])
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            img = Image.new("RGB", (480, 80), "white")
+            ImageDraw.Draw(img).text((20, 20), READER_CHECK, fill="black", font=ImageFont.load_default(32))
+            img.save(Path(d) / "check.png")
+            lines = g._ask({"op": "read", "path": str(Path(d) / "check.png"), "scale": 1.0, "contrast": 1.0})["lines"]
+        return any("7Q2K9" in l["text"] for l in lines)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    finally:
+        g.close()
 
 
 def make_certificate():
@@ -168,7 +211,18 @@ def setup(args) -> int:
         say("✓", f"full weights downloaded and checked (long output runs on the {system.GPU_NAME})")
     make_certificate()
     say("✓", "local certificate ready (it is not added to your " + ("keychain)" if system.MAC else "system's trusted certificates)"))
-    if system.SCREENSHOT_READER:
+    if system.SCREENSHOT_READER and system.LINUX:
+        try:
+            n = fetch_ocr_models()
+            if reader_works():
+                say("✓", "screenshot reader " + ("downloaded and checked" if n else "ready"))
+            else:
+                say("!", "screenshot reader downloaded but it could not read a test image, so screenshots will be withheld "
+                         f"instead of redacted. See {paths.LOG} once the guard runs, or reinstall with `{sys.executable} -m pip "
+                         "install --force-reinstall rapidocr pillow`")
+        except SystemExit as e:
+            say("!", f"screenshot reader not ready, so screenshots are withheld instead of redacted: {e}")
+    elif system.SCREENSHOT_READER:
         try:
             from redactd.proxy.imageguard import build_helper
             build_helper()
@@ -237,11 +291,12 @@ def open_app():
 
 
 def images_setting(args) -> str:
-    """The screenshot setting to start with. Redacting needs the screenshot reader, which only macOS has so far."""
+    """The screenshot setting to start with. Redacting needs the screenshot reader (on Linux, RapidOCR)."""
     images = getattr(args, "images", None) or system.DEFAULT_IMAGES
     if images.startswith("redact") and not system.SCREENSHOT_READER:
-        raise SystemExit(f"--images {images} needs the screenshot reader, which is not available on {system.NAME} yet. "
-                         "Use --images withhold (the default here) or --images pass.")
+        how = f"which is not installed; to fix: {system.READER_FIX}" if system.LINUX else f"which is not available on {system.NAME}"
+        raise SystemExit(f"--images {images} needs the screenshot reader, {how}. "
+                         "Or use --images withhold (the default here) or --images pass.")
     return images
 
 
@@ -593,6 +648,12 @@ def doctor(args) -> int:
         if importlib.util.find_spec("torch") is None and short_output_reliable() is False:
             checks.append(("short output checked reliably", False, "the 8-bit model misses secrets on this processor; "
                            + system.pytorch_fix()))
+        if not system.SCREENSHOT_READER:
+            checks.append(("screenshot reader", False, f"{system.READER_FIX}; until then screenshots are withheld instead of redacted"))
+        else:
+            from redactd.proxy.imageguard import ocr_models_missing
+            checks.append(("screenshot reader", not ocr_models_missing(),
+                           "its models are not downloaded; run `redactd setup`. Until then screenshots are withheld instead of redacted"))
         checks.append(("tray app", system.MENU_BAR_APP, system.TRAY_FIX + "; until then redactd redacts without asking you first"))
     else:
         checks.append(("operating system", False, f"redactd is built for macOS and Linux, not {system.NAME}"))
@@ -616,8 +677,6 @@ def doctor(args) -> int:
         bad += not ok and name not in ("background process", f"long output on the {system.GPU_NAME}", "an Apple-silicon Mac", "macOS 13 or newer")
     found = [a for a in ("claude", "codex", "opencode") if shutil.which(a)]
     say("·", "agents found: " + (", ".join(found) or "none of claude, codex, opencode"))
-    if system.LINUX:
-        say("·", LINUX_LIMITS)
     say("·", f"files: {paths.HOME}")
     return 1 if bad else 0
 
