@@ -115,8 +115,8 @@ Text is guarded by the same guard and model as on a Mac. What Linux does not hav
 | Screenshots | withheld, not redacted (the screenshot reader uses Apple's Vision framework). `--images pass` sends them unchecked |
 | Asking before redacting, and the list of what was hidden | a system tray app (`redactd ui`) instead of the menu bar app; see below |
 | Global mode | works, with a systemd user service in place of the Mac's login item (see below) |
-| Long output | on an NVIDIA GPU with `pip install 'redactd[gpu]'` (PyTorch with CUDA, a few GB), then `redactd setup` for the 560 MB of full weights; on the CPU without |
-| Short output on some processors | see below |
+| Long output | on an NVIDIA GPU with PyTorch installed (see below); on the CPU without |
+| Short output on some processors | needs PyTorch, see below |
 
 The tray app does what the menu bar app does: a notification for each redaction, the list with Reveal, the question
 before redacting, the switch for global mode and the settings for each kind. It is written in Python with Qt
@@ -126,12 +126,27 @@ XWayland when it can, so the question opens top right and stays on top, as on a 
 keep it on Wayland, where the desktop decides where the question opens. While global mode is on, an
 autostart entry opens the tray app when you log in.
 
+**PyTorch on Linux is optional, and which one to install depends on the machine.** `redactd setup` and `redactd doctor`
+say which, if any, this one needs:
+
+| This machine | Install | Size |
+| --- | --- | ---: |
+| An NVIDIA GPU | `.venv/bin/pip install torch` (PyPI's Linux build includes NVIDIA's CUDA libraries) | about 5.4 GB |
+| No NVIDIA GPU, and `setup` says the 8-bit model misses secrets here | `.venv/bin/pip install torch --index-url https://download.pytorch.org/whl/cpu` | about 800 MB (223 MB download) |
+| Neither | nothing | |
+
+Then run `redactd setup` again for the 560 MB of full weights. Do not install PyPI's build without an NVIDIA GPU: its
+CUDA libraries are over 4 GB that nothing uses. A Mac install is not affected by any of this.
+
 **The 8-bit model misses secrets on many x86 processors.** Short output is checked by an 8-bit copy of the model.
 On x86 processors without VNNI instructions (many AMD Ryzen chips before Zen 4, and older Intel ones), onnxruntime's
 8-bit maths loses enough precision that the model missed every secret without a known format in a test of 120 (a
 password in a URL, an AWS secret key, a random value under `key:`); on an AMD Ryzen 7 5800X the full model caught all
-120. Known formats such as `sk-proj-` keys are caught by rules either way. redactd now checks the 8-bit model with
-made-up secrets each time it starts, and if it misses them, checks short output with the full model instead: on the
+120. Known formats such as `sk-proj-` keys are caught by rules either way. The cause is how the 8-bit file was made, not the model:
+rebuilt with onnxruntime's `reduce_range` option (7-bit weights, which cannot overflow on these processors) it caught
+119 of 120 on the same machine, and stored as unsigned 8-bit it caught 120 of 120, at the same size and speed. Those
+files have not been evaluated on other machines, so the published file is unchanged here. redactd now checks the 8-bit
+model with made-up secrets each time it starts, and if it misses them, checks short output with the full model instead: on the
 GPU if there is one, else on the CPU (slower). That needs PyTorch and the full weights; without them `redactd doctor`
 reports it. Macs with Apple silicon are not affected, and the evaluations above were run on one.
 

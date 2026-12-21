@@ -9,12 +9,13 @@ a system tray app on Linux (Python and Qt, redactd.ui.tray). Both read the same 
 Global mode keeps the guard running with a launchd login item on macOS and a systemd user service on Linux.
 
 Long output is checked on a GPU when there is one PyTorch can use: the Apple GPU on a Mac with Apple silicon, an NVIDIA
-GPU (CUDA) on Linux. Everywhere else, and on Linux without the optional `redactd[gpu]` install, it is checked on the CPU.
+GPU (CUDA) on Linux. Everywhere else, and on Linux without PyTorch, it is checked on the CPU.
 """
 from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -33,8 +34,7 @@ MENU_BAR_APP = MAC or (LINUX and importlib.util.find_spec("PySide6") is not None
 GLOBAL_MODE = MAC or LINUX # a launchd login item, or a systemd user service
 GPU = MAC or LINUX         # a GPU path exists here: Apple GPU (mps) or NVIDIA GPU (cuda), if PyTorch can use it
 GPU_NAME = "Apple GPU" if MAC else "NVIDIA GPU"
-GPU_FIX = ("install PyTorch in redactd's environment (`pip install 'redactd[gpu]'`, a few GB), then run `redactd setup` "
-           "for the full weights" if LINUX else "")
+CPU_TORCH_INDEX = "https://download.pytorch.org/whl/cpu"
 DEFAULT_IMAGES = "redact" if SCREENSHOT_READER else "withhold"
 
 
@@ -51,6 +51,23 @@ def gpu_device(torch) -> str | None:
     if MAC:
         return "mps" if torch.backends.mps.is_available() else None
     return "cuda" if torch.cuda.is_available() else None
+
+
+def nvidia_gpu() -> bool:
+    """Is there an NVIDIA GPU with its driver loaded? (Without PyTorch: the driver's own files.)"""
+    return LINUX and (Path("/proc/driver/nvidia/version").exists() or shutil.which("nvidia-smi") is not None)
+
+
+def pytorch_fix() -> str:
+    """How to install the right PyTorch into redactd's own environment, for this machine (Linux).
+
+    PyTorch from PyPI on Linux bundles NVIDIA's CUDA libraries (about 5.4 GB installed with PyTorch), which help only with an
+    NVIDIA GPU. Without one, the CPU-only build (about 800 MB installed) is all the full model needs."""
+    pip = f"{sys.executable} -m pip install torch"
+    if nvidia_gpu():
+        return f"install PyTorch with `{pip}` (about 5.4 GB installed, with NVIDIA's CUDA libraries), then run `redactd setup` for the full weights"
+    return (f"install the CPU-only PyTorch with `{pip} --index-url {CPU_TORCH_INDEX}` (about 800 MB installed; there is no NVIDIA "
+            "GPU here, so the usual 5.4 GB build would add nothing), then run `redactd setup` for the full weights")
 
 
 def gpu_usable() -> bool:
