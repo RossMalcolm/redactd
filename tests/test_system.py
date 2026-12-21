@@ -75,13 +75,18 @@ class Linux(unittest.TestCase):
                 system.open_app(Path("/x"), Path("/y"))
             run.assert_not_called()
 
-    def test_no_gpu_means_the_cpu(self):
+    def test_the_gpu_is_cuda_on_linux_and_mps_on_a_mac(self):
         torch = mock.Mock()
         torch.backends.mps.is_available.return_value = True
-        with on_linux():
-            self.assertIsNone(system.gpu_device(torch))
-        with mock.patch.object(system, "GPU", True):
+        torch.cuda.is_available.return_value = True
+        with on_linux(), mock.patch.object(system, "GPU", True):
+            self.assertEqual(system.gpu_device(torch), "cuda")
+            torch.cuda.is_available.return_value = False
+            self.assertIsNone(system.gpu_device(torch))          # no NVIDIA GPU: the CPU
+        with mock.patch.multiple(system, MAC=True, LINUX=False, GPU=True):
             self.assertEqual(system.gpu_device(torch), "mps")
+        with on_linux():                                          # GPU=False: never, whatever PyTorch says
+            self.assertIsNone(system.gpu_device(torch))
 
 
 if __name__ == "__main__":

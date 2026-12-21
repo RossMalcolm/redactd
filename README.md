@@ -115,7 +115,8 @@ Text is guarded by the same guard and model as on a Mac. What Linux does not hav
 | Screenshots | withheld, not redacted (the screenshot reader uses Apple's Vision framework). `--images pass` sends them unchecked |
 | Asking before redacting, and the list of what was hidden | a system tray app (`redactd ui`) instead of the menu bar app; see below |
 | Global mode | works, with a systemd user service in place of the Mac's login item (see below) |
-| Long output | checked on the CPU; `setup` skips the 560 MB of full weights |
+| Long output | on an NVIDIA GPU with `pip install 'redactd[gpu]'` (PyTorch with CUDA, a few GB), then `redactd setup` for the 560 MB of full weights; on the CPU without |
+| Short output on some processors | see below |
 
 The tray app does what the menu bar app does: a notification for each redaction, the list with Reveal, the question
 before redacting, the switch for global mode and the settings for each kind. It is written in Python with Qt
@@ -124,6 +125,23 @@ AppIndicator extension. Without a tray redactd still works, and redacts without 
 XWayland when it can, so the question opens top right and stays on top, as on a Mac; set `REDACTD_TRAY_WAYLAND=1` to
 keep it on Wayland, where the desktop decides where the question opens. While global mode is on, an
 autostart entry opens the tray app when you log in.
+
+**The 8-bit model misses secrets on many x86 processors.** Short output is checked by an 8-bit copy of the model.
+On x86 processors without VNNI instructions (many AMD Ryzen chips before Zen 4, and older Intel ones), onnxruntime's
+8-bit maths loses enough precision that the model missed every secret without a known format in a test of 120 (a
+password in a URL, an AWS secret key, a random value under `key:`); on an AMD Ryzen 7 5800X the full model caught all
+120. Known formats such as `sk-proj-` keys are caught by rules either way. redactd now checks the 8-bit model with
+made-up secrets each time it starts, and if it misses them, checks short output with the full model instead: on the
+GPU if there is one, else on the CPU (slower). That needs PyTorch and the full weights; without them `redactd doctor`
+reports it. Macs with Apple silicon are not affected, and the evaluations above were run on one.
+
+Speed on an AMD Ryzen 7 5800X with an RTX 3070 Ti, median time to check one tool output:
+
+| Output | GPU | CPU only |
+| --- | ---: | ---: |
+| 200 characters | 9 ms | 68 ms |
+| 2,000 characters | 32 ms | 640 ms |
+| 20,000 characters | 109 ms | 4.4 s |
 
 Files are kept in `~/.local/share/redactd` (or `$XDG_DATA_HOME/redactd`). The evaluations above ran on macOS; on Linux the
 text guard has unit tests and a manual check through the proxy, not an evaluation.
