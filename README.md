@@ -263,7 +263,9 @@ Text is guarded by the same guard and model as on a Mac. What Linux does not hav
 The tray app does what the menu bar app does: a notification for each redaction, the list with Reveal, the question
 before redacting, the switch for global mode and the settings for each kind. It is written in Python with Qt
 (PySide6, installed with redactd on Linux), and needs a desktop with a system tray: KDE Plasma has one; GNOME needs the
-AppIndicator extension. Without a tray redactd still works, and redacts without asking. While global mode is on, an
+AppIndicator extension. Without a tray redactd still works, and redacts without asking. On Wayland the app runs through
+XWayland when it can, so the question opens top right and stays on top, as on a Mac; set `REDACTD_TRAY_WAYLAND=1` to
+keep it on Wayland, where the desktop decides where the question opens. While global mode is on, an
 autostart entry opens the tray app when you log in.
 
 Files are kept in `~/.local/share/redactd` (or `$XDG_DATA_HOME/redactd`). The evaluations above ran on macOS; on Linux the
