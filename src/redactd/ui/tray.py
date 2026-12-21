@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -385,8 +386,17 @@ class AskWindow(QWidget):
         self.tick()
         self.timer.start()
         self.adjustSize()
+        self.place()
         self.show()
         self.raise_()
+
+    def place(self):
+        """Top right of the screen, as on a Mac. Wayland ignores this (the desktop places windows), which is why the
+        app runs through XWayland when it can (see main)."""
+        screen = QApplication.primaryScreen()
+        if screen:
+            area = screen.availableGeometry()
+            self.move(area.right() - self.width() - 16, area.top() + 16)
 
 
 class Tray:
@@ -554,8 +564,20 @@ def single_instance() -> object | None:
     return f
 
 
+def platform() -> str | None:
+    """On Wayland a window cannot choose where it goes or stay on top, so the question would open wherever the
+    desktop puts it. Through XWayland it can, so use that when it is there. REDACTD_TRAY_WAYLAND=1 keeps Wayland."""
+    if os.environ.get("QT_QPA_PLATFORM") or os.environ.get("REDACTD_TRAY_WAYLAND"):
+        return None
+    if os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DISPLAY"):
+        return "xcb"
+    return None
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if choice := platform():
+        os.environ["QT_QPA_PLATFORM"] = choice + ";wayland"     # falls back to Wayland if XWayland will not start
     sock = Path(argv[0]) if argv else paths.SOCK
     lock = single_instance()
     if lock is None:
