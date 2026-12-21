@@ -8,20 +8,23 @@ Two settings:
 `known` values (already redacted from text in the same run) are also searched for, allowing a few wrong characters.
 Returns None for the image when anything fails, so the caller can withhold it.
 
-Needs macOS. The helper is compiled once with `swiftc` (`redactd setup` does it).
+The reading and painting is done by a helper process, one per guard, that answers JSON lines: on macOS imgguard.swift
+(Apple's Vision framework), compiled once with `swiftc`; on Linux imgguard_linux.py (RapidOCR), whose models are
+downloaded once. `redactd setup` does either.
 """
 from __future__ import annotations
 
 import json
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / "imgguard.swift"
-from redactd.paths import HELPER as BINARY  # noqa: E402
+from redactd.paths import HELPER as BINARY, OCR  # noqa: E402
 PASSES = {"cheap": [(1.0, 1.0)], "thorough": [(1.0, 1.0), (2.0, 1.0), (3.0, 1.6)]}
 TOKEN = re.compile(r"[A-Za-z0-9_\-+/=.]{20,}")
 MAX_WRONG = 3
@@ -48,15 +51,25 @@ def near(text: str, value: str, wrong: int = MAX_WRONG) -> list[tuple[int, int]]
     return out
 
 
-def build_helper(force: bool = False) -> Path:
-    """Compile the screenshot reader if it is missing or older than its source."""
+def ocr_models_missing() -> list[str]:
+    """Linux: the screenshot reader's model files that are not downloaded yet (`redactd setup` fetches them)."""
+    from redactd.proxy.imgguard_linux import MODELS
+    return [name for name in MODELS if not (OCR / name).exists()]
+
+
+def build_helper(force: bool = False) -> list[str]:
+    """The command that starts the screenshot reader. On macOS, compile it first if it is missing or older than its source."""
     from redactd import system
     if not system.SCREENSHOT_READER:
         raise OSError(system.not_here("The screenshot reader"))
+    if system.LINUX:
+        if missing := ocr_models_missing():
+            raise OSError(f"the screenshot reader's models are not downloaded ({', '.join(missing)}); run `redactd setup`")
+        return [sys.executable, "-m", "redactd.proxy.imgguard_linux", str(OCR)]
     if force or not BINARY.exists() or BINARY.stat().st_mtime < SOURCE.stat().st_mtime:
         BINARY.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["swiftc", "-O", "-o", str(BINARY), str(SOURCE)], check=True, capture_output=True)
-    return BINARY
+    return [str(BINARY)]
 
 
 class ImageGuard:
@@ -66,8 +79,7 @@ class ImageGuard:
 
     def _helper(self):
         if self.proc is None or self.proc.poll() is not None:
-            build_helper()
-            self.proc = subprocess.Popen([str(BINARY)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+            self.proc = subprocess.Popen(build_helper(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         return self.proc
 
     def _ask(self, command: dict) -> dict:
@@ -137,3 +149,5 @@ class ImageGuard:
         if self.proc and self.proc.poll() is None:
             self.proc.stdin.close()
             self.proc.wait(timeout=5)
+        if self.proc:
+            self.proc.stdout.close()

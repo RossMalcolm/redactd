@@ -1,4 +1,4 @@
-"""What redactd does on an operating system without the screenshot reader, the menu bar app and global mode (Linux).
+"""What redactd does on Linux without the screenshot reader (RapidOCR) and the tray app (PySide6).
 The flags in redactd.system are patched, so these run on any machine."""
 import argparse
 import os
@@ -31,6 +31,16 @@ class Linux(unittest.TestCase):
                 with self.assertRaises(SystemExit) as e:
                     cli.images_setting(argparse.Namespace(images=mode))
                 self.assertIn("withhold", str(e.exception))
+
+    def test_with_the_reader_screenshots_are_redacted_by_default(self):
+        with on_linux(), mock.patch.multiple(system, SCREENSHOT_READER=True, DEFAULT_IMAGES="redact"):
+            self.assertEqual(cli.images_setting(argparse.Namespace(images=None)), "redact")
+            self.assertEqual(cli.images_setting(argparse.Namespace(images="redact_thorough")), "redact_thorough")
+
+    def test_without_the_reader_the_refusal_says_how_to_install_it(self):
+        with on_linux(), self.assertRaises(SystemExit) as e:
+            cli.images_setting(argparse.Namespace(images="redact"))
+        self.assertIn("rapidocr", str(e.exception))
 
     def test_does_not_ask_without_the_menu_bar_app(self):
         with on_linux():

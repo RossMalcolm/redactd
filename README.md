@@ -2,7 +2,7 @@
 
 Coding and browser agents such as Claude Code, Codex and OpenCode send the output of every command they run, and every screenshot they take, to a model provider. If that output holds a password or an API key, the secret goes too.
 
-**redactd** runs on your Mac, sits between the agent and its provider, and removes secrets before they leave the machine. Text is replaced with `[REDACTED]`; in screenshots the line holding the secret is painted over. The agent still gets everything else, so it keeps working.
+**redactd** runs on your Mac (or, experimentally, on Linux), sits between the agent and its provider, and removes secrets before they leave the machine. Text is replaced with `[REDACTED]`; in screenshots the line holding the secret is painted over. The agent still gets everything else, so it keeps working.
 
 ![The guard runs on your Mac, between the agent and the model provider](docs/how-it-works.svg)
 
@@ -108,11 +108,11 @@ The same install works on Linux, without Apple's command line tools:
 python3 -m venv .venv && .venv/bin/pip install . && .venv/bin/redactd setup
 ```
 
-Text is guarded by the same guard and model as on a Mac. What Linux does not have yet:
+Text is guarded by the same guard and model as on a Mac. Where Linux differs:
 
 | | On Linux |
 | --- | --- |
-| Screenshots | withheld, not redacted (the screenshot reader uses Apple's Vision framework). `--images pass` sends them unchecked |
+| Screenshots | redacted, as on a Mac, with a different reader: RapidOCR in place of Apple's Vision framework (see below) |
 | Asking before redacting, and the list of what was hidden | a system tray app (`redactd ui`) instead of the menu bar app; see below |
 | Global mode | works, with a systemd user service in place of the Mac's login item (see below) |
 | Long output | on an NVIDIA GPU with PyTorch installed (see below); on the CPU without |
@@ -157,6 +157,20 @@ Speed on an AMD Ryzen 7 5800X with an RTX 3070 Ti, median time to check one tool
 | 200 characters | 9 ms | 68 ms |
 | 2,000 characters | 32 ms | 640 ms |
 | 20,000 characters | 109 ms | 4.4 s |
+
+**Screenshots on Linux** are read by [RapidOCR](https://github.com/RapidAI/RapidOCR) with PaddleOCR's PP-OCRv6 small
+models (Apache-2.0), on the same onnxruntime as the guard. RapidOCR and Pillow are installed with redactd on Linux (about
+110 MB, mostly OpenCV); `redactd setup` downloads the two models (31 MB, from ModelScope) into `models/ocr`, checks their
+checksums, and checks that the reader reads a test image. Nothing is downloaded while the guard runs. Without RapidOCR
+or its models, screenshots are withheld instead, and `redactd doctor` says what to fix.
+
+In a test with 96 made-up secrets (seven kinds, from `sk-proj-` keys to passwords and random tokens without a known
+format) on 48 generated settings pages (light, dark and low-contrast themes; sans and monospace fonts at 12 to 20
+pixels; PNG and JPEG), every secret was painted over completely and none of 240 harmless lines was, with both `redact`
+and `redact_thorough`. On `docs/screenshot-before.png`, a settings page with two keys (shown further down), it painted the same two lines as the Mac's reader. On
+an AMD Ryzen 7 5800X a screenshot takes about 0.7 s at the median with `redact` and 2.3 s with `redact_thorough`,
+including the text guard; the Mac takes about 0.25 s. The pages were generated, not real sites, so like the Mac's test
+this does not measure how often real pages get harmless text painted over.
 
 Files are kept in `~/.local/share/redactd` (or `$XDG_DATA_HOME/redactd`). The evaluations above ran on macOS; on Linux the
 text guard has unit tests and a manual check through the proxy, not an evaluation.
@@ -331,7 +345,7 @@ The app is built on your Mac by `redactd setup` and needs macOS 13 or newer. If 
 - **Screenshots: text only.** QR codes and barcodes are not read. The screenshot test used one test site with little other text, so how often it paints over harmless text on real pages is not measured.
 - **It was tested with planted secrets,** not against someone deliberately encoding a secret to get past it.
 - **The packaged tool is new.** The evaluations ran the same guard code through a separate proxy and service. The single-process version here has unit tests and a manual end-to-end check with Claude Code, not a full evaluation.
-- **Linux support is text only and new.** See [On Linux](#on-linux-experimental).
+- **Linux support is new.** Its screenshot reader was tested on generated pages, not with a browser agent. See [On Linux](#on-linux-experimental).
 
 ## Development
 
@@ -351,7 +365,7 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 | `src/redactd/guard/` | Guard v4: the model runner, format rules, hash filter and hex rule |
 | `src/redactd/proxy/redact.py` | Finds tool results in Anthropic and OpenAI requests and rewrites them |
 | `src/redactd/ui/RedactdBar.swift`, `src/redactd/ui/tray.py` | The menu bar app (macOS) and the tray app (Linux); both read the guard's socket (`events.py`) |
-| `src/redactd/proxy/imageguard.py`, `imgguard.swift` | The screenshot reader and painter (Apple's Vision framework) |
+| `src/redactd/proxy/imageguard.py`, `imgguard.swift`, `imgguard_linux.py` | The screenshot reader and painter: Apple's Vision framework on macOS, RapidOCR on Linux |
 
 `REDACTD_HOME` and `REDACTD_PORT` change where files are kept and which port is used.
 
