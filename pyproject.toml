@@ -24,8 +24,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Long output on an NVIDIA GPU on Linux (CUDA). PyTorch with CUDA is a few GB, so it is optional there; on a Mac
-# PyTorch is a normal dependency (above).
+# PyTorch on Linux, for an NVIDIA GPU (`pip install '.[gpu]'` from the clone). PyPI's Linux build bundles CUDA (about
+# 5.4 GB installed); without an NVIDIA GPU install the CPU-only build instead (see the README). On a Mac PyTorch is a normal
+# dependency (above) and has no CUDA.
 gpu = ["torch>=2.6; sys_platform == 'linux'"]
 
 [project.scripts]

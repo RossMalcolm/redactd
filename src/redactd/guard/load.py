@@ -70,7 +70,7 @@ def load_guard(model: Path, threshold: float = THRESHOLD, gpu: bool | None = Non
         except ImportError as e:
             weak = True
             say(f"short output: CPU (8-bit), which misses secrets on this processor ({e}). "
-                "Install PyTorch and run `redactd setup` for the full weights.")
+                "To fix: " + (system.pytorch_fix() if system.LINUX else "install PyTorch, then run `redactd setup`") + ".")
     tagger = small
     long_name = "CPU" if short_name.startswith("CPU (8") else short_name.split(" (")[0]
     if gpu is not False:

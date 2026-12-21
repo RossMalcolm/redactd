@@ -75,6 +75,18 @@ class Linux(unittest.TestCase):
                 system.open_app(Path("/x"), Path("/y"))
             run.assert_not_called()
 
+    def test_pytorch_advice_fits_the_machine(self):
+        import sys
+        with on_linux(), mock.patch.object(system, "nvidia_gpu", return_value=True):
+            fix = system.pytorch_fix()
+            self.assertIn(f"`{sys.executable} -m pip install torch`", fix)      # this environment's pip, not PyPI's redactd
+            self.assertNotIn("index-url", fix)
+        with on_linux(), mock.patch.object(system, "nvidia_gpu", return_value=False):
+            fix = system.pytorch_fix()
+            self.assertIn("--index-url https://download.pytorch.org/whl/cpu", fix)
+            self.assertIn("800 MB", fix)
+        self.assertNotIn("redactd[gpu]", system.pytorch_fix())
+
     def test_the_gpu_is_cuda_on_linux_and_mps_on_a_mac(self):
         torch = mock.Mock()
         torch.backends.mps.is_available.return_value = True

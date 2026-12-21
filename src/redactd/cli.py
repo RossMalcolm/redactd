@@ -151,9 +151,16 @@ def setup(args) -> int:
     elif args.small:
         say("·", "full weights skipped: long output will be checked on the CPU, which is several times slower")
     elif system.LINUX and not args.model_from and importlib.util.find_spec("torch") is None:
-        say("·", "full weights skipped: they need PyTorch, which is not installed. Without them long output is checked on "
-                 "the CPU (several times slower), and on processors where the 8-bit model misses secrets (x86 without "
-                 "VNNI, such as many AMD Ryzen and older Intel chips) nothing better is available. To fix: " + system.GPU_FIX)
+        if short_output_reliable() is False:
+            say("!", "the 8-bit model misses secrets on this processor: in a check with made-up secrets it found none of "
+                     "the ones without a known format. Keys with a known format (sk-proj-, ghp_ ...) are still caught. "
+                     "To fix: " + system.pytorch_fix())
+        elif system.nvidia_gpu():
+            say("·", "full weights skipped: long output is checked on the CPU. For your NVIDIA GPU, several times faster: "
+                     + system.pytorch_fix())
+        else:
+            say("·", "full weights skipped: the 8-bit model works on this processor and there is no NVIDIA GPU, so they "
+                     "would add nothing")
     elif not system.GPU and not args.model_from:
         say("·", f"full weights skipped: they are only used on a GPU, and long output is checked on the CPU on {system.NAME}")
     elif not args.model_from:
@@ -537,6 +544,18 @@ def events(args) -> int:
     return 0
 
 
+def short_output_reliable() -> bool | None:
+    """Does the 8-bit model find made-up secrets on this processor? None when the model is not there yet."""
+    if not paths.ONNX.exists():
+        return None
+    import os as _os
+    _os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+    from transformers import AutoTokenizer
+    from redactd.guard.load import THRESHOLD, reliable
+    from redactd.guard.tagger import Backend, ort_fn
+    return reliable(Backend(AutoTokenizer.from_pretrained(paths.MODEL), ort_fn(paths.ONNX), threshold=THRESHOLD))
+
+
 def gpu_check() -> tuple[str, bool, str]:
     """Long output is several times faster on a GPU; without it the guard still works, on the CPU."""
     import importlib.util
@@ -545,7 +564,7 @@ def gpu_check() -> tuple[str, bool, str]:
         return name, False, "full weights missing, so long output is checked on the CPU (slower); run `redactd setup`"
     if importlib.util.find_spec("torch") is None:
         return name, False, "PyTorch is not installed, so long output is checked on the CPU (slower)" + (
-            "; to fix: " + system.GPU_FIX if system.LINUX else "")
+            "; to fix: " + system.pytorch_fix() if system.LINUX else "")
     s = stats() if pid() else {}
     if s.get("long_output", system.GPU_NAME) != system.GPU_NAME:
         return name, False, f"the running guard is using the CPU for long output (started with --cpu, or no {system.GPU_NAME})"
@@ -569,7 +588,11 @@ def doctor(args) -> int:
                 checks.append((name, False, cost))
         checks.append(gpu_check())
     elif system.LINUX:
-        checks.append(gpu_check())
+        if system.nvidia_gpu():
+            checks.append(gpu_check())
+        if importlib.util.find_spec("torch") is None and short_output_reliable() is False:
+            checks.append(("short output checked reliably", False, "the 8-bit model misses secrets on this processor; "
+                           + system.pytorch_fix()))
         checks.append(("tray app", system.MENU_BAR_APP, system.TRAY_FIX + "; until then redactd redacts without asking you first"))
     else:
         checks.append(("operating system", False, f"redactd is built for macOS and Linux, not {system.NAME}"))
@@ -580,7 +603,8 @@ def doctor(args) -> int:
     n = pid()
     if n and stats().get("weak"):
         checks.append(("short output checked reliably", False, "the 8-bit model misses secrets on this processor, and the full "
-                       "model needs PyTorch and the full weights: " + (system.GPU_FIX or "install PyTorch, then run `redactd setup`")
+                       "model needs PyTorch and the full weights: " + (system.pytorch_fix() if system.LINUX else
+                                                                       "install PyTorch, then run `redactd setup`")
                        + "; then restart the guard"))
     checks.append(("background process", bool(n) and listening(port()), "not running; `redactd run` starts it"))
     if n:
